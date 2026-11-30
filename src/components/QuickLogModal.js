@@ -17,6 +17,10 @@ import * as Haptics from 'expo-haptics';
 
 import { analyzeMealText } from '../services/aiService';
 import { formatDateHuman } from '../services/dateService';
+import {
+  extractItemBasePer100g,
+  scaleFoodItemToGrams
+} from '../services/nutritionCalculator';
 import { CrossIcon, TrashIcon } from './Icons';
 
 const POPULAR_MEALS = [
@@ -82,7 +86,13 @@ export default function QuickLogModal({
     try {
       const res = await analyzeMealText(text, aiConfig?.apiKey, aiConfig?.activeModel);
       setParsedResult(res);
-      setEditableItems(res.items || []);
+      setEditableItems(
+        (res.items || []).map((it) => ({
+          ...it,
+          per100g: extractItemBasePer100g(it),
+          gramsText: String(it.grams || 100)
+        }))
+      );
       try {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch (e) {}
@@ -93,24 +103,21 @@ export default function QuickLogModal({
     }
   };
 
-  // Adjust grams & macro scaling before saving
+  // Single authoritative weight scaling from immutable per-100g baseline (zero drift)
   const handleUpdateItemGrams = (idx, newGramsStr) => {
-    const newGrams = parseFloat(newGramsStr) || 0;
+    const cleaned = String(newGramsStr || '').replace(/[^0-9.]/g, '');
+    const parsed = parseFloat(cleaned);
     const updated = [...editableItems];
     const item = updated[idx];
-    const prevGrams = item.grams || 100;
-    const ratio = prevGrams > 0 && newGrams > 0 ? newGrams / prevGrams : 1;
+    if (!item) return;
 
+    const scaled = scaleFoodItemToGrams(
+      item,
+      Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+    );
     updated[idx] = {
-      ...item,
-      grams: newGrams,
-      portion: `${newGrams}g`,
-      calories: Math.round(item.calories * ratio),
-      protein: Math.round(item.protein * ratio * 10) / 10,
-      carbs: Math.round(item.carbs * ratio * 10) / 10,
-      fat: Math.round(item.fat * ratio * 10) / 10,
-      fiber: Math.round((item.fiber || 0) * ratio * 10) / 10,
-      sugar: Math.round((item.sugar || 0) * ratio * 10) / 10
+      ...scaled,
+      gramsText: cleaned
     };
     setEditableItems(updated);
   };
@@ -125,7 +132,8 @@ export default function QuickLogModal({
 
   // Confirm and Add to Diary with Double-Tap Protection
   const handleConfirmAdd = () => {
-    if (isSubmitting || editableItems.length === 0) return;
+    const validItems = editableItems.filter((i) => (Number(i.grams) || 0) > 0);
+    if (isSubmitting || validItems.length === 0) return;
     setIsSubmitting(true);
 
     try {
@@ -133,7 +141,8 @@ export default function QuickLogModal({
     } catch (e) {}
 
     if (onAddMealItems) {
-      onAddMealItems(selectedMealType, editableItems, targetDate);
+      const cleaned = validItems.map(({ gramsText, ...rest }) => rest);
+      onAddMealItems(selectedMealType, cleaned, targetDate);
     }
 
     setTimeout(() => {
@@ -154,9 +163,10 @@ export default function QuickLogModal({
 
   // Live computed totals from editable items
   const totalCals = editableItems.reduce((acc, i) => acc + (Number(i.calories) || 0), 0);
-  const totalProtein = editableItems.reduce((acc, i) => acc + (Number(i.protein) || 0), 0);
-  const totalCarbs = editableItems.reduce((acc, i) => acc + (Number(i.carbs) || 0), 0);
-  const totalFat = editableItems.reduce((acc, i) => acc + (Number(i.fat) || 0), 0);
+  const totalProtein = Math.round(editableItems.reduce((acc, i) => acc + (Number(i.protein) || 0), 0) * 10) / 10;
+  const totalCarbs = Math.round(editableItems.reduce((acc, i) => acc + (Number(i.carbs) || 0), 0) * 10) / 10;
+  const totalFat = Math.round(editableItems.reduce((acc, i) => acc + (Number(i.fat) || 0), 0) * 10) / 10;
+  const totalFiber = Math.round(editableItems.reduce((acc, i) => acc + (Number(i.fiber) || 0), 0) * 10) / 10;
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
@@ -289,7 +299,7 @@ export default function QuickLogModal({
                     {parsedResult?.meal_name || 'Analyzed Meal'}
                   </Text>
                   <Text style={styles.resultMacros}>
-                    {Math.round(totalProtein)}g Protein • {Math.round(totalCarbs)}g Carbs • {Math.round(totalFat)}g Fat
+                    {totalProtein}g Protein • {totalCarbs}g Carbs • {totalFat}g Fat • {totalFiber}g Fibre
                   </Text>
                 </View>
 
@@ -315,7 +325,7 @@ export default function QuickLogModal({
                         <TextInput
                           style={styles.gramsInput}
                           keyboardType="numeric"
-                          value={String(item.grams || '')}
+                          value={item.gramsText !== undefined ? item.gramsText : String(item.grams ?? '')}
                           onChangeText={(v) => handleUpdateItemGrams(idx, v)}
                         />
                         <Text style={styles.gramsSuffix}>g ({item.portion || ''})</Text>
@@ -326,7 +336,7 @@ export default function QuickLogModal({
                         {item.calories} <Text style={{ fontSize: 10, color: '#858585' }}>kcal</Text>
                       </Text>
                       <Text style={styles.itemMacroText}>
-                        {item.protein}p • {item.carbs}c • {item.fat}f
+                        {item.protein}p • {item.carbs}c • {item.fat}f • {item.fiber || 0}fib
                       </Text>
                     </View>
                     <TouchableOpacity

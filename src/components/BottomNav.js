@@ -127,11 +127,7 @@ export default function BottomNav({
 
 const styles = StyleSheet.create({
   navBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    minHeight: 78,
+    width: '100%',
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#EAEAEA',
@@ -139,8 +135,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     alignItems: 'center',
     paddingTop: 6,
-    paddingBottom: Platform.OS === 'web' ? 'max(16px, env(safe-area-inset-bottom, 16px))' : 20,
+    paddingBottom: Platform.OS === 'web' ? 'max(14px, env(safe-area-inset-bottom, 14px))' : 20,
     paddingHorizontal: 8,
+    overflow: 'visible',
     zIndex: 100
   },
   tabItem: {

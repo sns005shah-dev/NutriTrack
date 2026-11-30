@@ -970,7 +970,7 @@ export default function ProfileScreen({
         </Text>
       ) : null}
 
-      <View style={{ height: 88 }} />
+      <View style={{ height: 28 }} />
 
       {/* ========================================================================= */}
       {/* BACKUP EXPORT / IMPORT MODAL                                              */}

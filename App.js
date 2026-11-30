@@ -15,7 +15,11 @@ import {
 
 import { StorageService } from './src/services/storageService';
 import { getLocalDateString, formatDateHuman } from './src/services/dateService';
-import { computeDailyTotals } from './src/services/nutritionCalculator';
+import {
+  computeDailyTotals,
+  extractItemBasePer100g,
+  scaleFoodItemToGrams
+} from './src/services/nutritionCalculator';
 import {
   getHydrationEntriesForDate,
   calculateDailyHydrationMl,
@@ -186,75 +190,126 @@ export default function App() {
 
     const resolvedDate = overrideDate || targetLoggingDate || (activeTab === 'diary' ? diaryDate : todayDateStr);
 
-    const stampedItems = newItems.map((item, index) => ({
-      id: item.id || `food_${Date.now()}_${index}_${Math.random().toString(36).substr(2, 5)}`,
-      name: item.name || 'Food item',
-      portion: item.portion || `${item.grams || 100}g`,
-      grams: Number(item.grams) || 100,
-      calories: Math.round(Number(item.calories) || 0),
-      protein: Math.round((Number(item.protein) || 0) * 10) / 10,
-      carbs: Math.round((Number(item.carbs) || 0) * 10) / 10,
-      fat: Math.round((Number(item.fat) || 0) * 10) / 10,
-      fiber: Math.round((Number(item.fiber) || 0) * 10) / 10,
-      sugar: Math.round((Number(item.sugar) || 0) * 10) / 10,
-      saturatedFat: Math.round((Number(item.saturatedFat) || 0) * 10) / 10,
-      mealCategory: mealType,
-      diaryDate: resolvedDate,
-      createdAt: item.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      icon: item.icon || '🍽️'
-    }));
+    const stampedItems = newItems.map((item, index) => {
+      const per100g = extractItemBasePer100g(item);
+      return {
+        id: item.id || `food_${Date.now()}_${index}_${Math.random().toString(36).substr(2, 5)}`,
+        ...(item.foodId ? { foodId: item.foodId } : {}),
+        name: item.name || 'Food item',
+        portion: item.portion || `${item.grams || 100}g`,
+        grams: Number(item.grams) || 100,
+        per100g,
+        calories: Math.round(Number(item.calories) || 0),
+        protein: Math.round((Number(item.protein) || 0) * 10) / 10,
+        carbs: Math.round((Number(item.carbs) || 0) * 10) / 10,
+        fat: Math.round((Number(item.fat) || 0) * 10) / 10,
+        fiber: Math.round((Number(item.fiber) || 0) * 10) / 10,
+        sugar: Math.round((Number(item.sugar) || 0) * 10) / 10,
+        saturatedFat: Math.round((Number(item.saturatedFat) || 0) * 10) / 10,
+        ...(item.micronutrients ? { micronutrients: item.micronutrients } : {}),
+        mealCategory: mealType,
+        diaryDate: resolvedDate,
+        createdAt: item.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        icon: item.icon || '🍽️'
+      };
+    });
 
-    const existingDayLog = (appState.logs && appState.logs[resolvedDate]) || {
-      waterMl: 0,
-      meals: { breakfast: [], lunch: [], dinner: [], snacks: [] }
-    };
-    const existingMeals = existingDayLog.meals || { breakfast: [], lunch: [], dinner: [], snacks: [] };
-    const currentMealList = existingMeals[mealType] || [];
+    setAppState((prevState) => {
+      if (!prevState) return prevState;
+      const existingDayLog = (prevState.logs && prevState.logs[resolvedDate]) || {
+        waterMl: 0,
+        meals: { breakfast: [], lunch: [], dinner: [], snacks: [] }
+      };
+      const existingMeals = existingDayLog.meals || { breakfast: [], lunch: [], dinner: [], snacks: [] };
+      const currentMealList = existingMeals[mealType] || [];
 
-    const updatedMealList = [...currentMealList, ...stampedItems];
-
-    const updatedState = {
-      ...appState,
-      logs: {
-        ...appState.logs,
-        [resolvedDate]: {
-          ...existingDayLog,
-          meals: {
-            ...existingMeals,
-            [mealType]: updatedMealList
+      const updatedState = {
+        ...prevState,
+        logs: {
+          ...prevState.logs,
+          [resolvedDate]: {
+            ...existingDayLog,
+            meals: {
+              ...existingMeals,
+              [mealType]: [...currentMealList, ...stampedItems]
+            }
           }
         }
-      }
-    };
-    persistState(updatedState);
+      };
+      StorageService.saveAppState(updatedState);
+      return updatedState;
+    });
+  };
+
+  // Edit an already logged food item's weight in grams cleanly via single scaling engine
+  const handleEditMealItem = (mealType, itemIndex, newGrams, targetDate) => {
+    const resolvedDate = targetDate || diaryDate || todayDateStr;
+    const safeGrams = parseFloat(newGrams);
+    if (!Number.isFinite(safeGrams) || safeGrams <= 0) return;
+
+    setAppState((prevState) => {
+      if (!prevState) return prevState;
+      const existingDayLog = prevState.logs && prevState.logs[resolvedDate];
+      if (!existingDayLog || !existingDayLog.meals) return prevState;
+
+      const currentMealList = existingDayLog.meals[mealType] || [];
+      if (!currentMealList[itemIndex]) return prevState;
+
+      const updatedMealList = currentMealList.map((it, idx) =>
+        idx === itemIndex
+          ? {
+              ...scaleFoodItemToGrams(it, safeGrams),
+              updatedAt: new Date().toISOString()
+            }
+          : it
+      );
+
+      const updatedState = {
+        ...prevState,
+        logs: {
+          ...prevState.logs,
+          [resolvedDate]: {
+            ...existingDayLog,
+            meals: {
+              ...existingDayLog.meals,
+              [mealType]: updatedMealList
+            }
+          }
+        }
+      };
+      StorageService.saveAppState(updatedState);
+      return updatedState;
+    });
   };
 
   // Delete an item from a specific meal on a specific date
   const handleDeleteMealItem = (mealType, itemIndex, targetDate) => {
-    if (!appState) return;
     const resolvedDate = targetDate || diaryDate || todayDateStr;
+    setAppState((prevState) => {
+      if (!prevState) return prevState;
+      const existingDayLog = prevState.logs && prevState.logs[resolvedDate];
+      if (!existingDayLog || !existingDayLog.meals) return prevState;
 
-    const existingDayLog = appState.logs && appState.logs[resolvedDate];
-    if (!existingDayLog || !existingDayLog.meals) return;
+      const currentMealList = existingDayLog.meals[mealType] || [];
+      const updatedMealList = currentMealList.filter((_, idx) => idx !== itemIndex);
 
-    const currentMealList = existingDayLog.meals[mealType] || [];
-    const updatedMealList = currentMealList.filter((_, idx) => idx !== itemIndex);
-
-    const updatedState = {
-      ...appState,
-      logs: {
-        ...appState.logs,
-        [resolvedDate]: {
-          ...existingDayLog,
-          meals: {
-            ...existingDayLog.meals,
-            [mealType]: updatedMealList
+      const updatedState = {
+        ...prevState,
+        logs: {
+          ...prevState.logs,
+          [resolvedDate]: {
+            ...existingDayLog,
+            meals: {
+              ...existingDayLog.meals,
+              [mealType]: updatedMealList
+            }
           }
         }
-      }
-    };
-    persistState(updatedState);
+      };
+      StorageService.saveAppState(updatedState);
+      return updatedState;
+    });
   };
 
   // Weight, Measurement & Body Composition Handlers
@@ -526,6 +581,7 @@ export default function App() {
             onOpenScanForMeal={(m, d) => handleOpenScan(m, d || diaryDate)}
             onOpenQuickLogForMeal={(m, d) => handleOpenQuickLog(m, d || diaryDate)}
             onOpenFoodDbForMeal={(m, d) => handleOpenFoodDb(m, d || diaryDate)}
+            onEditMealItem={(m, idx, newG, d) => handleEditMealItem(m, idx, newG, d || diaryDate)}
             onDeleteMealItem={(m, idx, d) => handleDeleteMealItem(m, idx, d || diaryDate)}
           />
         )}
@@ -603,6 +659,7 @@ export default function App() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
+    minHeight: 0,
     backgroundColor: '#FFFFFF'
   },
   loadingContainer: {
@@ -618,6 +675,8 @@ const styles = StyleSheet.create({
     color: '#858585'
   },
   mainContainer: {
-    flex: 1
+    flex: 1,
+    minHeight: 0,
+    overflow: 'hidden'
   }
 });

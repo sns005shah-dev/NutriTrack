@@ -55,9 +55,10 @@ CRITICAL PARSING RULES:
    - "Besan chilla": 1 medium gram-flour savoury pancake (~70g) is ~135–150 kcal; 6–7g protein; 18–20g carbs; 4–5g fat.
    - "Samosa": 1 medium potato-filled samosa (~80g–90g) is ~220–260 kcal; 3.5g protein; 25–28g carbs; 12–15g fat.
 
-3. MACRONUTRIENT CONSISTENCY:
+3. MACRONUTRIENT & MICRONUTRIENT CONSISTENCY:
    - Keep macro totals mathematically consistent: Calories ≈ (4 × Protein) + (4 × Carbs) + (9 × Fat) ± 5%.
-   - Estimate fiber and sugar realistically.
+   - Estimate fiber, sugar, and saturatedFat realistically.
+   - If standard USDA micronutrient values for the food item are known, include them in "micronutrients" for that exact portion (vitA mcg, vitB1 mg, vitB2 mg, vitB3 mg, vitB5 mg, vitB6 mg, vitB7 mcg, vitB9 mcg, vitB12 mcg, vitC mg, vitD mcg, vitE mg, vitK mcg, calcium mg, iron mg, magnesium mg, zinc mg, potassium mg, sodium mg, phosphorus mg, selenium mcg, copper mg, manganese mg, iodine mcg). Omit or set null for any unknown micronutrient — NEVER invent missing numbers.
 
 4. ACCURACY GUARANTEE:
    - Every input MUST be individually evaluated. Never return identical generic values for distinct foods.
@@ -76,7 +77,15 @@ You MUST respond strictly with a valid JSON object matching this schema without 
       "carbs": number,
       "fat": number,
       "fiber": number,
-      "sugar": number
+      "sugar": number,
+      "saturatedFat": number,
+      "micronutrients": {
+        "vitA": number, "vitB1": number, "vitB2": number, "vitB3": number, "vitB5": number,
+        "vitB6": number, "vitB7": number, "vitB9": number, "vitB12": number, "vitC": number,
+        "vitD": number, "vitE": number, "vitK": number, "calcium": number, "iron": number,
+        "magnesium": number, "zinc": number, "potassium": number, "sodium": number,
+        "phosphorus": number, "selenium": number, "copper": number, "manganese": number, "iodine": number
+      }
     }
   ],
   "total_calories": number,

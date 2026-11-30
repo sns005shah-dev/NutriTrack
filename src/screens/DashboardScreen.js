@@ -227,8 +227,8 @@ export default function DashboardScreen({
         </View>
       )}
 
-      {/* Safe bottom spacing for bottom navigation bar */}
-      <View style={{ height: 88 }} />
+      {/* Safe bottom spacing above navigation & scan button */}
+      <View style={{ height: 28 }} />
     </ScrollView>
   );
 }

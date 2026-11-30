@@ -10,16 +10,21 @@ import {
   Text,
   ScrollView,
   TouchableOpacity,
+  Modal,
   StyleSheet,
-  Dimensions
+  Dimensions,
+  Platform
 } from 'react-native';
-import Svg, { Rect, Line, Circle, Polyline, Path, Text as SvgText } from 'react-native-svg';
+import Svg, { Rect, Line, Circle, Polyline, Text as SvgText } from 'react-native-svg';
 
 import {
+  ALL_MICRONUTRIENT_KEYS,
   calculateBMI,
   calculateWeightGoalProgress,
   computeMovingAverage,
   computeDailyTotals,
+  computeMealTotals,
+  roundMicroValue,
   kgToLbs,
   lbsToKg,
   cmToIn,
@@ -29,6 +34,12 @@ import {
   RDA_STANDARDS
 } from '../services/nutritionCalculator';
 import { getTodayDateString } from '../services/storageService';
+import {
+  getLocalDateString,
+  parseLocalDateString,
+  formatDateHuman
+} from '../services/dateService';
+import { calculateDailyHydrationMl } from '../services/hydrationService';
 
 // Icons
 import {
@@ -39,7 +50,10 @@ import {
   PlusIcon,
   FlameIcon,
   SparkleIcon,
-  CheckIcon
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CrossIcon
 } from '../components/Icons';
 
 // Body Tracker Modals
@@ -75,6 +89,13 @@ export default function InsightsScreen({
 
   // Nutrition timeframe filter: 'TODAY' | '7D' | '30D'
   const [nutritionRange, setNutritionRange] = useState('7D');
+
+  // Selected date for Daily view & Interactive Day Summary Modal
+  const todayStr = getTodayDateString(0);
+  const [dailySelectedDate, setDailySelectedDate] = useState(todayStr);
+  const [dayModalDate, setDayModalDate] = useState(null);
+  const [macroModalKey, setMacroModalKey] = useState(null);
+  const [macroModalRange, setMacroModalRange] = useState('7D');
 
   // Micronutrient category filter: 'all' | 'vitamins' | 'minerals'
   const [microCategory, setMicroCategory] = useState('all');
@@ -193,7 +214,7 @@ export default function InsightsScreen({
   }, [filteredWeightData, weightUnit]);
 
   // --- NUTRITION AGGREGATIONS ---
-  // Compile nutrition data across selected timeframe (Today, 7D, 30D)
+  // Compile actual saved diary nutrition data across selected timeframe (Daily, 7D, 30D)
   const nutritionAggregates = useMemo(() => {
     const days = nutritionRange === 'TODAY' ? 1 : nutritionRange === '7D' ? 7 : 30;
     const dailyList = [];
@@ -205,24 +226,33 @@ export default function InsightsScreen({
       fiber: 0,
       sugar: 0,
       saturatedFat: 0,
-      waterMl: 0,
-      // Micros
-      vitA: 0, vitC: 0, vitD: 0, vitE: 0, vitK: 0,
-      vitB1: 0, vitB2: 0, vitB3: 0, vitB5: 0, vitB6: 0, vitB7: 0, vitB9: 0, vitB12: 0,
-      calcium: 0, iron: 0, magnesium: 0, zinc: 0, potassium: 0, sodium: 0,
-      phosphorus: 0, selenium: 0, copper: 0, manganese: 0, iodine: 0
+      waterMl: 0
     };
+    const microAvailable = {};
+    ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+      totalsSum[k] = 0;
+      microAvailable[k] = false;
+    });
 
     let loggedDaysCount = 0;
+    const baseAnchorDate = nutritionRange === 'TODAY' ? parseLocalDateString(dailySelectedDate) : new Date();
 
     for (let i = days - 1; i >= 0; i--) {
-      const dateStr = getTodayDateString(-i);
-      const dayDate = new Date();
-      dayDate.setDate(dayDate.getDate() - i);
-      const dayLabel = dayDate.toLocaleDateString('en-US', { weekday: 'narrow' });
+      const dObj = new Date(baseAnchorDate);
+      dObj.setDate(dObj.getDate() - i);
+      const dateStr = getLocalDateString(dObj);
+      const shortDateLabel = `${dObj.getMonth() + 1}/${dObj.getDate()}`;
+      const dayLabel =
+        days === 1
+          ? formatDateHuman(dateStr)
+          : days <= 7
+          ? dObj.toLocaleDateString('en-US', { weekday: 'narrow' })
+          : shortDateLabel;
 
       const log = appState?.logs?.[dateStr];
       const t = computeDailyTotals(log);
+      const hydrationDayMl = calculateDailyHydrationMl(appState?.hydrationLogs || [], dateStr);
+      const effectiveWaterMl = hydrationDayMl > 0 ? hydrationDayMl : (t.waterMl || 0);
 
       if (t.calories > 0) {
         loggedDaysCount++;
@@ -231,13 +261,32 @@ export default function InsightsScreen({
       dailyList.push({
         dateStr,
         label: dayLabel,
+        shortDate: shortDateLabel,
         calories: t.calories,
-        isToday: i === 0
+        protein: t.protein,
+        carbs: t.carbs,
+        fat: t.fat,
+        fiber: t.fiber,
+        sugar: t.sugar,
+        saturatedFat: t.saturatedFat,
+        waterMl: effectiveWaterMl,
+        isToday: dateStr === todayStr
       });
 
-      // Accumulate
-      Object.keys(totalsSum).forEach((key) => {
-        totalsSum[key] += t[key] || 0;
+      totalsSum.calories += t.calories || 0;
+      totalsSum.protein += t.protein || 0;
+      totalsSum.carbs += t.carbs || 0;
+      totalsSum.fat += t.fat || 0;
+      totalsSum.fiber += t.fiber || 0;
+      totalsSum.sugar += t.sugar || 0;
+      totalsSum.saturatedFat += t.saturatedFat || 0;
+      totalsSum.waterMl += effectiveWaterMl;
+
+      ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+        if (t.microAvailable && t.microAvailable[k]) {
+          microAvailable[k] = true;
+          totalsSum[k] += t[k] || 0;
+        }
       });
     }
 
@@ -250,23 +299,26 @@ export default function InsightsScreen({
       fiber: Math.round((totalsSum.fiber / divisor) * 10) / 10,
       sugar: Math.round((totalsSum.sugar / divisor) * 10) / 10,
       saturatedFat: Math.round((totalsSum.saturatedFat / divisor) * 10) / 10,
-      waterMl: Math.round(totalsSum.waterMl / divisor)
+      waterMl: Math.round(totalsSum.waterMl / (nutritionRange === 'TODAY' ? 1 : divisor))
     };
 
-    // Calculate micro averages
     const microAvg = {};
-    Object.keys(RDA_STANDARDS).forEach((k) => {
-      const avgVal = totalsSum[k] / divisor;
-      microAvg[k] = Math.round(avgVal * 10) / 10;
+    ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+      if (microAvailable[k]) {
+        microAvg[k] = roundMicroValue(k, totalsSum[k] / divisor);
+      } else {
+        microAvg[k] = null;
+      }
     });
 
     return {
       dailyList,
       loggedDaysCount,
       dailyAvg,
-      microAvg
+      microAvg,
+      microAvailable
     };
-  }, [appState?.logs, nutritionRange]);
+  }, [appState?.logs, appState?.hydrationLogs, nutritionRange, dailySelectedDate, todayStr]);
 
   // Macro calorie energy percentages
   const macroEnergy = useMemo(() => {
@@ -287,34 +339,35 @@ export default function InsightsScreen({
     const targetCals = profile.calorieTarget;
     const diff = avgCals - targetCals;
 
-    // Consistency: % of days within +/- 15% of target
+    // Consistency: % of logged days within +/- 15% of target
     const validDays = nutritionAggregates.dailyList.filter((d) => d.calories > 0);
     const consistentDays = validDays.filter(
       (d) => Math.abs(d.calories - targetCals) <= targetCals * 0.15
     ).length;
-    const consistencyScore = validDays.length > 0 ? Math.round((consistentDays / validDays.length) * 100) : 100;
+    const consistencyScore = validDays.length > 0 ? Math.round((consistentDays / validDays.length) * 100) : 0;
 
     // Protein Density: grams per 1000 kcal
     const proteinDensity = avgCals > 0 ? Math.round((nutritionAggregates.dailyAvg.protein / avgCals) * 1000) : 0;
 
-    // Micronutrient coverage rating
-    const standards = Object.keys(RDA_STANDARDS);
-    const metCount = standards.filter((key) => {
+    // Micronutrient coverage rating across nutrients that actually have available data
+    const availableKeys = ALL_MICRONUTRIENT_KEYS.filter((k) => nutritionAggregates.microAvailable[k]);
+    const metCount = availableKeys.filter((key) => {
       const val = nutritionAggregates.microAvg[key] || 0;
       const target = RDA_STANDARDS[key].rda;
       if (RDA_STANDARDS[key].isLimit) {
         return val <= target;
       }
-      return val >= target * 0.7; // at least 70% RDA
+      return val >= target * 0.7;
     }).length;
-    const microCoverageScore = Math.round((metCount / standards.length) * 100);
+    const microCoverageScore = availableKeys.length > 0 ? Math.round((metCount / availableKeys.length) * 100) : 0;
 
     return {
       avgCals,
       diff,
       consistencyScore,
       proteinDensity,
-      microCoverageScore
+      microCoverageScore,
+      availableMicroCount: availableKeys.length
     };
   }, [nutritionAggregates, profile.calorieTarget]);
 
@@ -369,10 +422,10 @@ export default function InsightsScreen({
       {/* ========================================================================= */}
       {subTab === 'nutrition' && (
         <View>
-          {/* Timeframe selector: Daily (Today) | Weekly (7D) | Monthly (30D) */}
+          {/* Timeframe selector: Daily | Weekly (7D) | Monthly (30D) */}
           <View style={styles.nutritionRangeRow}>
             {[
-              { id: 'TODAY', label: 'Daily (Today)' },
+              { id: 'TODAY', label: 'Daily' },
               { id: '7D', label: 'Weekly (7D)' },
               { id: '30D', label: 'Monthly (30D)' }
             ].map((item) => (
@@ -397,21 +450,63 @@ export default function InsightsScreen({
             ))}
           </View>
 
-          {/* New User Welcome Banner when no meals are logged yet */}
+          {/* Daily Date Stepper when in Daily view */}
+          {nutritionRange === 'TODAY' && (
+            <View style={styles.dailyStepperRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  const d = parseLocalDateString(dailySelectedDate);
+                  d.setDate(d.getDate() - 1);
+                  setDailySelectedDate(getLocalDateString(d));
+                }}
+                style={styles.stepperArrowBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel="Previous day"
+              >
+                <ChevronLeftIcon size={18} color="#111111" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => setDayModalDate(dailySelectedDate)}
+                activeOpacity={0.7}
+                style={styles.stepperDateCenter}
+              >
+                <Text style={styles.stepperDateText}>
+                  {formatDateHuman(dailySelectedDate)} ({dailySelectedDate})
+                </Text>
+                <Text style={styles.stepperSubHint}>Tap for full day summary</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => {
+                  if (dailySelectedDate >= todayStr) return;
+                  const d = parseLocalDateString(dailySelectedDate);
+                  d.setDate(d.getDate() + 1);
+                  const next = getLocalDateString(d);
+                  setDailySelectedDate(next > todayStr ? todayStr : next);
+                }}
+                disabled={dailySelectedDate >= todayStr}
+                style={[styles.stepperArrowBtn, dailySelectedDate >= todayStr && { opacity: 0.3 }]}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel="Next day"
+              >
+                <ChevronRightIcon size={18} color="#111111" />
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* New User / Empty Date Banner when no meals are logged */}
           {nutritionAggregates.loggedDaysCount === 0 && (
-            <View style={{
-              backgroundColor: '#F6F6F6',
-              borderRadius: 16,
-              borderWidth: 1,
-              borderColor: '#EAEAEA',
-              padding: 16,
-              marginBottom: 16
-            }}>
-              <Text style={{ fontSize: 14, fontWeight: '700', color: '#111111', marginBottom: 4 }}>
-                Welcome to Nutrition & Health
+            <View style={styles.emptyNoticeBanner}>
+              <Text style={styles.emptyNoticeTitle}>
+                {nutritionRange === 'TODAY'
+                  ? `No meals logged for ${formatDateHuman(dailySelectedDate)}`
+                  : 'Welcome to Nutrition & Health'}
               </Text>
-              <Text style={{ fontSize: 12, color: '#858585', lineHeight: 17 }}>
-                Log your first meal using the camera scanner or AI quick log to reveal your calorie balance, macronutrient breakdown, and 24 essential micronutrients.
+              <Text style={styles.emptyNoticeSub}>
+                {nutritionRange === 'TODAY'
+                  ? 'Entries added in Diary, Scan Food, or Quick Log for this date will appear here automatically.'
+                  : 'Log your first meal using the camera scanner, AI quick log, or food search to reveal your calorie balance, macro breakdown, and micronutrients.'}
               </Text>
             </View>
           )}
@@ -420,7 +515,9 @@ export default function InsightsScreen({
           <View style={styles.heroRow}>
             <View style={styles.summaryCard}>
               <Text style={styles.summaryLabel}>
-                {nutritionRange === 'TODAY' ? 'TODAY INTAKE' : 'DAILY AVERAGE'}
+                {nutritionRange === 'TODAY'
+                  ? `${formatDateHuman(dailySelectedDate).toUpperCase()} INTAKE`
+                  : 'DAILY AVERAGE'}
               </Text>
               <Text style={styles.summaryNumber}>
                 {nutritionAggregates.dailyAvg.calories.toLocaleString()}{' '}
@@ -450,10 +547,13 @@ export default function InsightsScreen({
             </View>
           </View>
 
-          {/* Calorie Intake Bar Chart */}
+          {/* Interactive Calorie Intake Bar Chart */}
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
-              <Text style={styles.cardLabel}>CALORIE TRENDS</Text>
+              <View>
+                <Text style={styles.cardLabel}>CALORIE TRENDS</Text>
+                <Text style={styles.hintTapText}>Tap any bar for date breakdown</Text>
+              </View>
               <Text style={styles.hintSub}>Target: {profile.calorieTarget} kcal</Text>
             </View>
 
@@ -461,15 +561,20 @@ export default function InsightsScreen({
               <CalorieBarChartSvg
                 data={nutritionAggregates.dailyList}
                 targetCal={profile.calorieTarget}
+                selectedDate={dayModalDate}
+                onSelectBar={(dayItem) => setDayModalDate(dayItem.dateStr)}
               />
             </View>
           </View>
 
-          {/* Complete Macronutrient Breakdown Card with 5 Consistent Colors */}
+          {/* Complete Macronutrient Breakdown Card (Interactive) */}
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
-              <Text style={styles.cardLabel}>MACRONUTRIENT BREAKDOWN</Text>
-              <Text style={styles.hintSub}>% of total daily energy</Text>
+              <View>
+                <Text style={styles.cardLabel}>MACRONUTRIENT BREAKDOWN</Text>
+                <Text style={styles.hintTapText}>Tap any nutrient for historical breakdown</Text>
+              </View>
+              <Text style={styles.hintSub}>% energy</Text>
             </View>
 
             {/* Macro Energy Distribution Bar: Protein (Blue), Carbs (Orange), Fat (Green) */}
@@ -506,9 +611,10 @@ export default function InsightsScreen({
               </Text>
             </View>
 
-            {/* Complete Nutrition Metrics List: Protein, Carbs, Fat, Fibre, Sugar, Saturated Fat */}
+            {/* Complete Tappable Nutrition Metrics List */}
             {[
               {
+                key: 'protein',
                 label: 'Protein',
                 val: nutritionAggregates.dailyAvg.protein,
                 target: profile.proteinTarget || 140,
@@ -516,6 +622,7 @@ export default function InsightsScreen({
                 color: NUTRITION_COLORS.protein
               },
               {
+                key: 'carbs',
                 label: 'Carbohydrates',
                 val: nutritionAggregates.dailyAvg.carbs,
                 target: profile.carbsTarget || 230,
@@ -523,6 +630,7 @@ export default function InsightsScreen({
                 color: NUTRITION_COLORS.carbs
               },
               {
+                key: 'fat',
                 label: 'Dietary Fat',
                 val: nutritionAggregates.dailyAvg.fat,
                 target: profile.fatTarget || 65,
@@ -530,6 +638,7 @@ export default function InsightsScreen({
                 color: NUTRITION_COLORS.fat
               },
               {
+                key: 'fiber',
                 label: 'Dietary Fibre',
                 val: nutritionAggregates.dailyAvg.fiber,
                 target: profile.fiberTarget || 30,
@@ -537,6 +646,7 @@ export default function InsightsScreen({
                 color: NUTRITION_COLORS.fiber
               },
               {
+                key: 'sugar',
                 label: 'Sugar',
                 val: nutritionAggregates.dailyAvg.sugar,
                 target: profile.sugarTarget || 50,
@@ -544,6 +654,7 @@ export default function InsightsScreen({
                 color: NUTRITION_COLORS.sugar
               },
               {
+                key: 'saturatedFat',
                 label: 'Saturated Fat',
                 val: nutritionAggregates.dailyAvg.saturatedFat,
                 target: 20,
@@ -553,7 +664,17 @@ export default function InsightsScreen({
             ].map((m) => {
               const pct = m.target ? Math.min(100, Math.round((m.val / m.target) * 100)) : 0;
               return (
-                <View key={m.label} style={styles.macroCardRow}>
+                <TouchableOpacity
+                  key={m.key}
+                  style={styles.macroCardRow}
+                  onPress={() => {
+                    setMacroModalRange(nutritionRange);
+                    setMacroModalKey(m.key);
+                  }}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View historical breakdown for ${m.label}`}
+                >
                   <View style={styles.macroInfoLeft}>
                     <View style={[styles.macroColorPip, { backgroundColor: m.color }]} />
                     <View>
@@ -564,15 +685,18 @@ export default function InsightsScreen({
                     </View>
                   </View>
 
-                  <View style={styles.macroInfoRight}>
-                    <Text style={styles.macroRowValue}>
-                      {m.val} <Text style={styles.macroRowUnit}>{m.unit}</Text>
-                    </Text>
-                    <View style={styles.miniProgressTrack}>
-                      <View style={[styles.miniProgressFill, { width: `${pct}%`, backgroundColor: m.color }]} />
+                  <View style={styles.macroRowRightGroup}>
+                    <View style={styles.macroInfoRight}>
+                      <Text style={styles.macroRowValue}>
+                        {m.val} <Text style={styles.macroRowUnit}>{m.unit}</Text>
+                      </Text>
+                      <View style={styles.miniProgressTrack}>
+                        <View style={[styles.miniProgressFill, { width: `${pct}%`, backgroundColor: m.color }]} />
+                      </View>
                     </View>
+                    <ChevronRightIcon size={14} color="#A3A3A3" />
                   </View>
-                </View>
+                </TouchableOpacity>
               );
             })}
           </View>
@@ -585,7 +709,9 @@ export default function InsightsScreen({
                 <Text style={styles.cardLabel}>MICRONUTRIENT AUDIT (RDA)</Text>
               </View>
 
-              <Text style={styles.hintSub}>Official Adult RDA</Text>
+              <Text style={styles.hintSub}>
+                {personalizedInsights.availableMicroCount}/24 tracked
+              </Text>
             </View>
 
             {/* Filter pills: All | Vitamins | Minerals */}
@@ -613,7 +739,7 @@ export default function InsightsScreen({
               ))}
             </View>
 
-            {/* Micronutrient Items */}
+            {/* Micronutrient Items: distinguishes measured 0 from unavailable nutrition data */}
             {Object.keys(RDA_STANDARDS)
               .filter((k) => {
                 if (microCategory === 'vitamins') return k.startsWith('vit');
@@ -622,10 +748,11 @@ export default function InsightsScreen({
               })
               .map((key) => {
                 const item = RDA_STANDARDS[key];
-                const val = nutritionAggregates.microAvg[key] || 0;
+                const isAvailable = Boolean(nutritionAggregates.microAvailable[key]);
+                const val = isAvailable ? (nutritionAggregates.microAvg[key] || 0) : 0;
                 const rda = item.rda;
-                const pct = Math.min(100, Math.round((val / rda) * 100));
-                const isOverLimit = item.isLimit && val > rda;
+                const pct = isAvailable ? Math.min(100, Math.round((val / rda) * 100)) : 0;
+                const isOverLimit = isAvailable && item.isLimit && val > rda;
 
                 return (
                   <View key={key} style={styles.microItemRow}>
@@ -637,26 +764,35 @@ export default function InsightsScreen({
                     </View>
 
                     <View style={styles.microItemRight}>
-                      <View style={styles.microValueRow}>
-                        <Text style={[styles.microCurrentVal, isOverLimit && styles.redText]}>
-                          {val} {item.unit}
-                        </Text>
-                        <Text style={[styles.microPctBadge, isOverLimit ? styles.redText : styles.purpleText]}>
-                          {isOverLimit ? 'EXCEEDED' : `${pct}%`}
-                        </Text>
-                      </View>
+                      {isAvailable ? (
+                        <>
+                          <View style={styles.microValueRow}>
+                            <Text style={[styles.microCurrentVal, isOverLimit && styles.redText]}>
+                              {val} {item.unit}
+                            </Text>
+                            <Text style={[styles.microPctBadge, isOverLimit ? styles.redText : styles.purpleText]}>
+                              {isOverLimit ? 'EXCEEDED' : `${pct}%`}
+                            </Text>
+                          </View>
 
-                      <View style={styles.microProgressTrack}>
-                        <View
-                          style={[
-                            styles.microProgressFill,
-                            {
-                              width: `${pct}%`,
-                              backgroundColor: isOverLimit ? '#DC2626' : '#7C3AED'
-                            }
-                          ]}
-                        />
-                      </View>
+                          <View style={styles.microProgressTrack}>
+                            <View
+                              style={[
+                                styles.microProgressFill,
+                                {
+                                  width: `${pct}%`,
+                                  backgroundColor: isOverLimit ? '#DC2626' : '#7C3AED'
+                                }
+                              ]}
+                            />
+                          </View>
+                        </>
+                      ) : (
+                        <View style={styles.microUnavailableWrap}>
+                          <Text style={styles.microUnavailableText}>— {item.unit}</Text>
+                          <Text style={styles.microUnavailableBadge}>No data</Text>
+                        </View>
+                      )}
                     </View>
                   </View>
                 );
@@ -688,7 +824,11 @@ export default function InsightsScreen({
               <View style={styles.scorecardCell}>
                 <Text style={styles.scoreLabel}>MICRONUTRIENT COVERAGE</Text>
                 <Text style={styles.scoreValue}>{personalizedInsights.microCoverageScore}%</Text>
-                <Text style={styles.scoreDesc}>Essential RDA vitamins/minerals</Text>
+                <Text style={styles.scoreDesc}>
+                  {personalizedInsights.availableMicroCount > 0
+                    ? `Across ${personalizedInsights.availableMicroCount} tracked nutrients`
+                    : 'No micro data logged yet'}
+                </Text>
               </View>
 
               <View style={styles.scorecardCell}>
@@ -1182,7 +1322,34 @@ export default function InsightsScreen({
         }}
       />
 
-      <View style={{ height: 88 }} />
+      {/* Interactive Day Nutrition Summary Modal */}
+      <DaySummaryModal
+        visible={Boolean(dayModalDate)}
+        dateStr={dayModalDate}
+        todayStr={todayStr}
+        appState={appState}
+        profile={profile}
+        onChangeDate={(nextDate) => setDayModalDate(nextDate)}
+        onClose={() => setDayModalDate(null)}
+      />
+
+      {/* Interactive Macro Historical Breakdown Modal */}
+      <MacroHistoryModal
+        visible={Boolean(macroModalKey)}
+        macroKey={macroModalKey}
+        range={macroModalRange}
+        todayStr={todayStr}
+        appState={appState}
+        profile={profile}
+        onChangeRange={(r) => setMacroModalRange(r)}
+        onSelectDate={(d) => {
+          setMacroModalKey(null);
+          setDayModalDate(d);
+        }}
+        onClose={() => setMacroModalKey(null)}
+      />
+
+      <View style={{ height: 28 }} />
     </ScrollView>
   );
 }
@@ -1305,68 +1472,485 @@ function WeightChartSvg({ data = [], targetKg = 70, weightUnit = 'kg' }) {
   );
 }
 
-// Calorie Intake Daily Bars Chart
-function CalorieBarChartSvg({ data = [], targetCal = 2150 }) {
+// Calorie Intake Daily Bars Chart (Interactive across Daily, Weekly, and Monthly views)
+function CalorieBarChartSvg({ data = [], targetCal = 2150, selectedDate = null, onSelectBar }) {
   const chartW = Math.min(SCREEN_WIDTH, 480) - 76;
   const chartH = 110;
-  const maxCal = Math.max(targetCal * 1.25, ...data.map((d) => d.calories || 0));
+  const maxCal = Math.max(targetCal * 1.25, ...data.map((d) => d.calories || 0), 100);
   const targetY = chartH - (targetCal / maxCal) * chartH;
 
-  const count = data.length || 7;
-  const barWidth = Math.max(12, Math.min(26, Math.floor((chartW - 20) / count) - 8));
-  const spacing = (chartW - 20) / count;
+  const count = data.length || 1;
+  const innerW = chartW - 20;
+  const spacing = innerW / count;
+  const barWidth =
+    count === 1
+      ? 44
+      : count <= 10
+      ? Math.max(14, Math.min(26, Math.floor(spacing * 0.56)))
+      : Math.max(5, Math.floor(spacing * 0.65));
 
   return (
-    <Svg width={chartW} height={chartH + 24}>
-      {/* Target Dotted Line */}
-      <Line
-        x1="10"
-        y1={targetY}
-        x2={chartW - 10}
-        y2={targetY}
-        stroke="#D4D4D4"
-        strokeWidth="1"
-        strokeDasharray="4 4"
-      />
+    <View style={{ width: chartW, height: chartH + 26, position: 'relative' }}>
+      <Svg width={chartW} height={chartH + 24}>
+        {/* Target Dotted Line */}
+        <Line
+          x1="10"
+          y1={targetY}
+          x2={chartW - 10}
+          y2={targetY}
+          stroke="#D4D4D4"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+        />
 
-      {/* Daily Bars */}
-      {data.map((d, idx) => {
-        const x = 14 + idx * spacing;
-        const barH = d.calories > 0 ? (d.calories / maxCal) * chartH : 4;
-        const y = chartH - barH;
-        const color = d.isToday ? '#111111' : '#858585';
+        {/* Daily Bars */}
+        {data.map((d, idx) => {
+          const slotCenter = 10 + idx * spacing + spacing / 2;
+          const x = slotCenter - barWidth / 2;
+          const barH = d.calories > 0 ? Math.max(6, (d.calories / maxCal) * chartH) : 4;
+          const y = chartH - barH;
+          const isSelected = selectedDate === d.dateStr;
+          const color = isSelected ? '#2563EB' : d.isToday ? '#111111' : d.calories > 0 ? '#525252' : '#D4D4D4';
 
-        return (
-          <Rect
-            key={idx}
-            x={x}
-            y={y}
-            width={barWidth}
-            height={barH}
-            rx="5"
-            fill={color}
+          return (
+            <Rect
+              key={d.dateStr || idx}
+              x={x}
+              y={y}
+              width={barWidth}
+              height={barH}
+              rx={count > 14 ? 2.5 : 5}
+              fill={color}
+            />
+          );
+        })}
+
+        {/* Responsive Day Labels (no overlap on 30D) */}
+        {data.map((d, idx) => {
+          const showLabel =
+            count <= 10 ||
+            idx === 0 ||
+            idx === count - 1 ||
+            idx % 6 === 0;
+          if (!showLabel) return null;
+
+          const x = 10 + idx * spacing + spacing / 2;
+          return (
+            <SvgText
+              key={'txt_' + idx}
+              x={x}
+              y={chartH + 16}
+              fontSize={count > 10 ? '9' : '10'}
+              fontWeight={d.isToday ? '700' : '400'}
+              fill={d.isToday ? '#111111' : '#858585'}
+              textAnchor="middle"
+            >
+              {count > 10 && d.isToday ? 'Today' : d.label}
+            </SvgText>
+          );
+        })}
+      </Svg>
+
+      {/* Accessible Touch Overlay Columns for Reliable Bar Taps on Web & Mobile */}
+      <View
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 10,
+          width: innerW,
+          height: chartH + 24,
+          flexDirection: 'row'
+        }}
+      >
+        {data.map((d, idx) => (
+          <TouchableOpacity
+            key={d.dateStr || idx}
+            style={{ width: spacing, height: chartH + 24 }}
+            onPress={() => onSelectBar && onSelectBar(d)}
+            activeOpacity={0.6}
+            accessibilityRole="button"
+            accessibilityLabel={`Bar ${d.dateStr} ${d.calories} kcal`}
           />
-        );
-      })}
+        ))}
+      </View>
+    </View>
+  );
+}
 
-      {/* Day Labels */}
-      {data.map((d, idx) => {
-        const x = 14 + idx * spacing + barWidth / 2;
-        return (
-          <SvgText
-            key={'txt_' + idx}
-            x={x}
-            y={chartH + 16}
-            fontSize="10"
-            fontWeight={d.isToday ? '700' : '400'}
-            fill={d.isToday ? '#111111' : '#858585'}
-            textAnchor="middle"
-          >
-            {d.label}
-          </SvgText>
-        );
-      })}
-    </Svg>
+// =========================================================================
+// INTERACTIVE HISTORICAL SUMMARY & MACRO BREAKDOWN MODALS
+// =========================================================================
+
+function DaySummaryModal({ visible, dateStr, todayStr, appState, profile, onChangeDate, onClose }) {
+  const [microFilter, setMicroFilter] = useState('all');
+
+  if (!dateStr) return null;
+
+  const dayLog = appState?.logs?.[dateStr];
+  const totals = computeDailyTotals(dayLog);
+  const hydrationDayMl = calculateDailyHydrationMl(appState?.hydrationLogs || [], dateStr);
+  const effectiveWaterMl = hydrationDayMl > 0 ? hydrationDayMl : (totals.waterMl || 0);
+
+  const mealGroups = ['breakfast', 'lunch', 'dinner', 'snacks'].map((key) => {
+    const items = dayLog?.meals?.[key] || [];
+    return {
+      key,
+      label: key.charAt(0).toUpperCase() + key.slice(1),
+      items,
+      mealTotals: computeMealTotals(items)
+    };
+  });
+  const totalLoggedItems = mealGroups.reduce((sum, g) => sum + g.items.length, 0);
+
+  const stepDay = (delta) => {
+    const d = parseLocalDateString(dateStr);
+    d.setDate(d.getDate() + delta);
+    const next = getLocalDateString(d);
+    if (next <= todayStr && onChangeDate) {
+      onChangeDate(next);
+    }
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={styles.modalContainer}>
+        <View style={styles.modalHeaderWrapper}>
+          <View style={styles.modalHeaderBar}>
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.modalCloseBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityRole="button"
+              accessibilityLabel="Close Date Summary"
+            >
+              <CrossIcon size={20} color="#111111" strokeWidth={2.4} />
+            </TouchableOpacity>
+            <Text style={styles.modalTitle}>Daily Nutrition Summary</Text>
+            <View style={styles.modalRightSpacer} />
+          </View>
+        </View>
+
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.modalScrollContent} showsVerticalScrollIndicator={false}>
+          {/* Date Switcher Bar */}
+          <View style={styles.dailyStepperRow}>
+            <TouchableOpacity onPress={() => stepDay(-1)} style={styles.stepperArrowBtn} accessibilityLabel="Previous day summary">
+              <ChevronLeftIcon size={18} color="#111111" />
+            </TouchableOpacity>
+            <View style={styles.stepperDateCenter}>
+              <Text style={styles.stepperDateText}>{formatDateHuman(dateStr)}</Text>
+              <Text style={styles.stepperSubHint}>{dateStr}</Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => stepDay(1)}
+              disabled={dateStr >= todayStr}
+              style={[styles.stepperArrowBtn, dateStr >= todayStr && { opacity: 0.3 }]}
+              accessibilityLabel="Next day summary"
+            >
+              <ChevronRightIcon size={18} color="#111111" />
+            </TouchableOpacity>
+          </View>
+
+          {/* Calories & Macro Grid */}
+          <View style={styles.heroRow}>
+            <View style={styles.summaryCard}>
+              <Text style={styles.summaryLabel}>CALORIES</Text>
+              <Text style={styles.summaryNumber}>
+                {totals.calories.toLocaleString()} <Text style={styles.summaryUnit}>kcal</Text>
+              </Text>
+              <Text style={styles.summarySub}>Target: {(profile.calorieTarget || 2000).toLocaleString()} kcal</Text>
+            </View>
+            <View style={styles.summaryCard}>
+              <Text style={styles.summaryLabel}>HYDRATION</Text>
+              <Text style={styles.summaryNumber}>
+                {effectiveWaterMl.toLocaleString()} <Text style={styles.summaryUnit}>ml</Text>
+              </Text>
+              <Text style={styles.summarySub}>Goal: {(profile.waterTargetMl || 2500).toLocaleString()} ml</Text>
+            </View>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={[styles.cardLabel, { marginBottom: 10 }]}>MACRONUTRIENTS & FIBRE</Text>
+            <View style={styles.modalMacroGrid}>
+              {[
+                { label: 'Protein', val: totals.protein, target: profile.proteinTarget || 140, color: NUTRITION_COLORS.protein },
+                { label: 'Carbs', val: totals.carbs, target: profile.carbsTarget || 230, color: NUTRITION_COLORS.carbs },
+                { label: 'Fat', val: totals.fat, target: profile.fatTarget || 65, color: NUTRITION_COLORS.fat },
+                { label: 'Fibre', val: totals.fiber, target: profile.fiberTarget || 30, color: NUTRITION_COLORS.fiber },
+                { label: 'Sugar', val: totals.sugar, target: profile.sugarTarget || 50, color: NUTRITION_COLORS.sugar },
+                { label: 'Sat. Fat', val: totals.saturatedFat, target: 20, color: NUTRITION_COLORS.saturatedFat }
+              ].map((m) => (
+                <View key={m.label} style={styles.modalMacroCell}>
+                  <View style={styles.rowAlign}>
+                    <View style={[styles.macroColorPip, { backgroundColor: m.color, width: 7, height: 7 }]} />
+                    <Text style={styles.modalMacroLabel}>{m.label}</Text>
+                  </View>
+                  <Text style={styles.modalMacroValue}>{m.val}g</Text>
+                  <Text style={styles.modalMacroSub}>of {m.target}g</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+
+          {/* Logged Meals for Selected Date */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardLabel}>SAVED DIARY ENTRIES</Text>
+              <Text style={styles.hintSub}>{totalLoggedItems} items</Text>
+            </View>
+
+            {totalLoggedItems === 0 ? (
+              <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+                <Text style={{ fontSize: 13, fontWeight: '600', color: '#858585' }}>
+                  No meals logged on {formatDateHuman(dateStr)}.
+                </Text>
+              </View>
+            ) : (
+              mealGroups
+                .filter((g) => g.items.length > 0)
+                .map((g) => (
+                  <View key={g.key} style={{ marginBottom: 12 }}>
+                    <Text style={styles.modalMealTitle}>
+                      {g.label} ({g.mealTotals.calories} kcal)
+                    </Text>
+                    {g.items.map((it, idx) => (
+                      <View key={it.id || idx} style={styles.modalMealItemRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.modalMealItemName}>{it.name}</Text>
+                          <Text style={styles.modalMealItemSub}>
+                            {it.portion || `${it.grams}g`} • {it.protein}p • {it.carbs}c • {it.fat}f • {it.fiber || 0}fib
+                          </Text>
+                        </View>
+                        <Text style={styles.modalMealItemCal}>{it.calories} kcal</Text>
+                      </View>
+                    ))}
+                  </View>
+                ))
+            )}
+          </View>
+
+          {/* Available Vitamins & Minerals for Selected Date */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardLabel}>VITAMINS & MINERALS ({formatDateHuman(dateStr).toUpperCase()})</Text>
+            </View>
+
+            <View style={styles.filterPillsRow}>
+              {[
+                { id: 'all', label: 'All (24)' },
+                { id: 'vitamins', label: 'Vitamins (13)' },
+                { id: 'minerals', label: 'Minerals (11)' }
+              ].map((c) => (
+                <TouchableOpacity
+                  key={c.id}
+                  style={[styles.filterPill, microFilter === c.id && styles.filterPillActive]}
+                  onPress={() => setMicroFilter(c.id)}
+                >
+                  <Text style={[styles.filterPillText, microFilter === c.id && styles.filterPillTextActive]}>
+                    {c.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {ALL_MICRONUTRIENT_KEYS.filter((k) => {
+              if (microFilter === 'vitamins') return k.startsWith('vit');
+              if (microFilter === 'minerals') return !k.startsWith('vit');
+              return true;
+            }).map((key) => {
+              const std = RDA_STANDARDS[key];
+              const isAvail = Boolean(totals.microAvailable && totals.microAvailable[key]);
+              const val = isAvail ? totals[key] : 0;
+              const pct = isAvail ? Math.min(100, Math.round((val / std.rda) * 100)) : 0;
+              const isOver = isAvail && std.isLimit && val > std.rda;
+
+              return (
+                <View key={key} style={styles.microItemRow}>
+                  <View style={styles.microItemLeft}>
+                    <Text style={styles.microName}>{std.name}</Text>
+                    <Text style={styles.microRdaSub}>RDA: {std.rda} {std.unit}</Text>
+                  </View>
+                  <View style={styles.microItemRight}>
+                    {isAvail ? (
+                      <>
+                        <View style={styles.microValueRow}>
+                          <Text style={[styles.microCurrentVal, isOver && styles.redText]}>{val} {std.unit}</Text>
+                          <Text style={[styles.microPctBadge, isOver ? styles.redText : styles.purpleText]}>
+                            {isOver ? 'EXCEEDED' : `${pct}%`}
+                          </Text>
+                        </View>
+                        <View style={styles.microProgressTrack}>
+                          <View style={[styles.microProgressFill, { width: `${pct}%`, backgroundColor: isOver ? '#DC2626' : '#7C3AED' }]} />
+                        </View>
+                      </>
+                    ) : (
+                      <View style={styles.microUnavailableWrap}>
+                        <Text style={styles.microUnavailableText}>— {std.unit}</Text>
+                        <Text style={styles.microUnavailableBadge}>No data</Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+
+          <View style={{ height: 32 }} />
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+function MacroHistoryModal({
+  visible,
+  macroKey,
+  range,
+  todayStr,
+  appState,
+  profile,
+  onChangeRange,
+  onSelectDate,
+  onClose
+}) {
+  if (!macroKey) return null;
+
+  const metaMap = {
+    protein: { label: 'Protein', target: profile.proteinTarget || 140, color: NUTRITION_COLORS.protein, kcalPerG: 4 },
+    carbs: { label: 'Carbohydrates', target: profile.carbsTarget || 230, color: NUTRITION_COLORS.carbs, kcalPerG: 4 },
+    fat: { label: 'Dietary Fat', target: profile.fatTarget || 65, color: NUTRITION_COLORS.fat, kcalPerG: 9 },
+    fiber: { label: 'Dietary Fibre', target: profile.fiberTarget || 30, color: NUTRITION_COLORS.fiber, kcalPerG: 0 },
+    sugar: { label: 'Sugar', target: profile.sugarTarget || 50, color: NUTRITION_COLORS.sugar, kcalPerG: 4 },
+    saturatedFat: { label: 'Saturated Fat', target: 20, color: NUTRITION_COLORS.saturatedFat, kcalPerG: 9 }
+  };
+  const meta = metaMap[macroKey] || metaMap.protein;
+  const days = range === 'TODAY' ? 1 : range === '7D' ? 7 : 30;
+
+  const rows = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const dateStr = getTodayDateString(-i);
+    const log = appState?.logs?.[dateStr];
+    const t = computeDailyTotals(log);
+    const val = Math.round((t[macroKey] || 0) * 10) / 10;
+    rows.push({
+      dateStr,
+      value: val,
+      calories: t.calories,
+      pct: meta.target > 0 ? Math.round((val / meta.target) * 100) : 0,
+      hasMeals: t.calories > 0 || val > 0
+    });
+  }
+
+  const loggedRows = rows.filter((r) => r.hasMeals);
+  const avgVal = loggedRows.length > 0
+    ? Math.round((loggedRows.reduce((s, r) => s + r.value, 0) / loggedRows.length) * 10) / 10
+    : 0;
+  const maxVal = Math.max(meta.target * 1.15, ...rows.map((r) => r.value), 10);
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={styles.modalContainer}>
+        <View style={styles.modalHeaderWrapper}>
+          <View style={styles.modalHeaderBar}>
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.modalCloseBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityRole="button"
+              accessibilityLabel="Close Macro History"
+            >
+              <CrossIcon size={20} color="#111111" strokeWidth={2.4} />
+            </TouchableOpacity>
+            <Text style={styles.modalTitle}>{meta.label} History</Text>
+            <View style={styles.modalRightSpacer} />
+          </View>
+        </View>
+
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.modalScrollContent} showsVerticalScrollIndicator={false}>
+          <View style={styles.nutritionRangeRow}>
+            {[
+              { id: 'TODAY', label: 'Daily (Today)' },
+              { id: '7D', label: 'Weekly (7D)' },
+              { id: '30D', label: 'Monthly (30D)' }
+            ].map((r) => (
+              <TouchableOpacity
+                key={r.id}
+                style={[styles.rangeButton, range === r.id && styles.rangeButtonActive]}
+                onPress={() => onChangeRange(r.id)}
+              >
+                <Text style={[styles.rangeButtonText, range === r.id && styles.rangeButtonTextActive]}>
+                  {r.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <View style={styles.heroRow}>
+            <View style={styles.summaryCard}>
+              <Text style={styles.summaryLabel}>{days === 1 ? 'TODAY TOTAL' : 'LOGGED DAY AVG'}</Text>
+              <Text style={[styles.summaryNumber, { color: meta.color }]}>
+                {avgVal} <Text style={styles.summaryUnit}>g</Text>
+              </Text>
+              <Text style={styles.summarySub}>
+                {meta.kcalPerG > 0 ? `${Math.round(avgVal * meta.kcalPerG)} kcal/day` : 'Non-caloric fibre'}
+              </Text>
+            </View>
+            <View style={styles.summaryCard}>
+              <Text style={styles.summaryLabel}>DAILY TARGET</Text>
+              <Text style={styles.summaryNumber}>
+                {meta.target} <Text style={styles.summaryUnit}>g</Text>
+              </Text>
+              <Text style={styles.summarySub}>
+                {loggedRows.length} of {days} {days === 1 ? 'day' : 'days'} logged
+              </Text>
+            </View>
+          </View>
+
+          {/* Daily Values List (newest first, actual saved diary entries) */}
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardLabel}>DAILY BREAKDOWN</Text>
+              <Text style={styles.hintTapText}>Tap a date for full summary</Text>
+            </View>
+
+            {[...rows].reverse().map((row, idx) => {
+              const barPct = Math.min(100, Math.round((row.value / maxVal) * 100));
+              return (
+                <TouchableOpacity
+                  key={row.dateStr}
+                  style={[styles.macroHistRow, idx > 0 && { borderTopWidth: 1, borderTopColor: '#F0F0F0' }]}
+                  onPress={() => onSelectDate && onSelectDate(row.dateStr)}
+                  activeOpacity={0.7}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.macroRowName}>
+                      {formatDateHuman(row.dateStr)}
+                      <Text style={{ fontSize: 11, fontWeight: '400', color: '#858585' }}> ({row.dateStr})</Text>
+                    </Text>
+                    <View style={[styles.miniProgressTrack, { width: '100%', marginTop: 6 }]}>
+                      <View
+                        style={[
+                          styles.miniProgressFill,
+                          { width: `${row.hasMeals ? Math.max(3, barPct) : 0}%`, backgroundColor: meta.color }
+                        ]}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ alignItems: 'flex-end', marginLeft: 12 }}>
+                    <Text style={styles.macroRowValue}>{row.value} g</Text>
+                    <Text style={styles.macroRowSub}>
+                      {row.hasMeals ? `${row.pct}% target` : 'No entries'}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <View style={{ height: 32 }} />
+        </ScrollView>
+      </View>
+    </Modal>
   );
 }
 
@@ -1380,11 +1964,11 @@ const styles = StyleSheet.create({
   },
   contentWrap: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 10,
     paddingBottom: 0
   },
   topHeader: {
-    marginBottom: 16
+    marginBottom: 10
   },
   topLabel: {
     fontSize: 11,
@@ -1406,7 +1990,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F5F5F5',
     borderRadius: 14,
     padding: 3,
-    marginBottom: 20
+    marginBottom: 12
   },
   segmentBtn: {
     flex: 1,
@@ -1866,7 +2450,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F5F5F5',
     borderRadius: 12,
     padding: 3,
-    marginBottom: 16
+    marginBottom: 12
   },
   rangeButton: {
     flex: 1,
@@ -2099,5 +2683,192 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#555555',
     lineHeight: 16
+  },
+
+  // Interactive History, Daily Stepper & Modals
+  dailyStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F6F6F6',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#EAEAEA',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 12
+  },
+  stepperArrowBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#EAEAEA',
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  stepperDateCenter: {
+    flex: 1,
+    alignItems: 'center'
+  },
+  stepperDateText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#111111'
+  },
+  stepperSubHint: {
+    fontSize: 10,
+    color: '#858585',
+    marginTop: 1
+  },
+  emptyNoticeBanner: {
+    backgroundColor: '#F6F6F6',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#EAEAEA',
+    padding: 14,
+    marginBottom: 14
+  },
+  emptyNoticeTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#111111',
+    marginBottom: 3
+  },
+  emptyNoticeSub: {
+    fontSize: 12,
+    color: '#858585',
+    lineHeight: 17
+  },
+  hintTapText: {
+    fontSize: 10,
+    color: '#858585',
+    marginTop: 2
+  },
+  macroRowRightGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8
+  },
+  microUnavailableWrap: {
+    alignItems: 'flex-end'
+  },
+  microUnavailableText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#A3A3A3'
+  },
+  microUnavailableBadge: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#A3A3A3',
+    marginTop: 2
+  },
+  modalContainer: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center'
+  },
+  modalHeaderWrapper: {
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#EAEAEA',
+    paddingTop: Platform.OS === 'web' ? 'max(14px, env(safe-area-inset-top, 16px))' : 14,
+    paddingHorizontal: 16
+  },
+  modalHeaderBar: {
+    height: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between'
+  },
+  modalCloseBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#F5F5F5',
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#111111',
+    textAlign: 'center'
+  },
+  modalRightSpacer: {
+    width: 44,
+    height: 44
+  },
+  modalScrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 14
+  },
+  modalMacroGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8
+  },
+  modalMacroCell: {
+    width: '31%',
+    backgroundColor: '#F9F9F9',
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#F0F0F0'
+  },
+  modalMacroLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#858585'
+  },
+  modalMacroValue: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#111111',
+    marginTop: 4
+  },
+  modalMacroSub: {
+    fontSize: 10,
+    color: '#858585',
+    marginTop: 1
+  },
+  modalMealTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#111111',
+    marginBottom: 6
+  },
+  modalMealItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: '#F5F5F5'
+  },
+  modalMealItemName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#111111'
+  },
+  modalMealItemSub: {
+    fontSize: 11,
+    color: '#858585',
+    marginTop: 1
+  },
+  modalMealItemCal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#111111',
+    marginLeft: 8
+  },
+  macroHistRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10
   }
 });

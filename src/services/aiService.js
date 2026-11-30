@@ -5,6 +5,11 @@
 // High-precision Indian food intelligence & packaged snack price recognition.
 
 import { DEFAULT_FOOD_DATABASE } from '../data/foods.js';
+import {
+  ALL_MICRONUTRIENT_KEYS,
+  extractItemBasePer100g,
+  roundMicroValue
+} from './nutritionCalculator.js';
 
 export const DEFAULT_AI_KEY = process.env.EXPO_PUBLIC_AI_KEY || '';
 export const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
@@ -83,9 +88,10 @@ CRITICAL PARSING RULES:
    - "Besan chilla": 1 medium gram-flour savoury pancake (~70g) is ~135–150 kcal; 6–7g protein; 18–20g carbs; 4–5g fat.
    - "Samosa": 1 medium potato-filled samosa (~80g–90g) is ~220–260 kcal; 3.5g protein; 25–28g carbs; 12–15g fat.
 
-3. MACRONUTRIENT CONSISTENCY:
+3. MACRONUTRIENT & MICRONUTRIENT CONSISTENCY:
    - Keep macro totals mathematically consistent: Calories ≈ (4 × Protein) + (4 × Carbs) + (9 × Fat) ± 5%.
-   - Estimate fiber and sugar realistically.
+   - Estimate fiber, sugar, and saturatedFat realistically.
+   - If standard USDA micronutrient values for the food item are known, include them in "micronutrients" for that exact portion (vitA mcg, vitB1 mg, vitB2 mg, vitB3 mg, vitB5 mg, vitB6 mg, vitB7 mcg, vitB9 mcg, vitB12 mcg, vitC mg, vitD mcg, vitE mg, vitK mcg, calcium mg, iron mg, magnesium mg, zinc mg, potassium mg, sodium mg, phosphorus mg, selenium mcg, copper mg, manganese mg, iodine mcg). Omit or set null for any micronutrient whose value is unknown — NEVER invent missing micronutrient numbers.
 
 4. ACCURACY GUARANTEE:
    - Every input MUST be individually evaluated. Never return identical generic values for distinct foods.
@@ -104,7 +110,15 @@ You MUST respond strictly with a valid JSON object matching this schema without 
       "carbs": number,
       "fat": number,
       "fiber": number,
-      "sugar": number
+      "sugar": number,
+      "saturatedFat": number,
+      "micronutrients": {
+        "vitA": number, "vitB1": number, "vitB2": number, "vitB3": number, "vitB5": number,
+        "vitB6": number, "vitB7": number, "vitB9": number, "vitB12": number, "vitC": number,
+        "vitD": number, "vitE": number, "vitK": number, "calcium": number, "iron": number,
+        "magnesium": number, "zinc": number, "potassium": number, "sodium": number,
+        "phosphorus": number, "selenium": number, "copper": number, "manganese": number, "iodine": number
+      }
     }
   ],
   "total_calories": number,
@@ -116,23 +130,44 @@ You MUST respond strictly with a valid JSON object matching this schema without 
 }`;
 }
 
+function sanitizeMicros(rawMicros) {
+  if (!rawMicros || typeof rawMicros !== 'object') return undefined;
+  const cleaned = {};
+  ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+    const val = rawMicros[k];
+    if (val !== undefined && val !== null && val !== '' && Number.isFinite(Number(val)) && Number(val) >= 0) {
+      cleaned[k] = roundMicroValue(k, Number(val));
+    }
+  });
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 // Normalizes and sanitizes AI response items
 function normalizeAiResponse(parsed, targetModel, source) {
   if (parsed.items && Array.isArray(parsed.items)) {
-    parsed.items = parsed.items.map((item, idx) => ({
-      id: `ai_${Date.now()}_${idx}_${Math.random().toString(36).substr(2, 4)}`,
-      name: item.name || 'Food item',
-      portion: item.portion || `${item.weight_g || item.grams || 100}g`,
-      grams: Number(item.weight_g || item.grams) || 100,
-      calories: Math.round(Number(item.calories) || 0),
-      protein: Math.round((Number(item.protein) || 0) * 10) / 10,
-      carbs: Math.round((Number(item.carbs) || 0) * 10) / 10,
-      fat: Math.round((Number(item.fat) || 0) * 10) / 10,
-      fiber: Math.round((Number(item.fiber) || 0) * 10) / 10,
-      sugar: Math.round((Number(item.sugar) || 0) * 10) / 10,
-      saturatedFat: Math.round((Number(item.saturatedFat) || 0) * 10) / 10,
-      icon: getFoodIcon(item.name)
-    }));
+    parsed.items = parsed.items.map((item, idx) => {
+      const grams = Number(item.weight_g || item.grams) || 100;
+      const micronutrients = sanitizeMicros(item.micronutrients);
+      const baseItem = {
+        id: `ai_${Date.now()}_${idx}_${Math.random().toString(36).substr(2, 4)}`,
+        name: item.name || 'Food item',
+        portion: item.portion || `${grams}g`,
+        grams,
+        calories: Math.round(Number(item.calories) || 0),
+        protein: Math.round((Number(item.protein) || 0) * 10) / 10,
+        carbs: Math.round((Number(item.carbs) || 0) * 10) / 10,
+        fat: Math.round((Number(item.fat) || 0) * 10) / 10,
+        fiber: Math.round((Number(item.fiber) || 0) * 10) / 10,
+        sugar: Math.round((Number(item.sugar) || 0) * 10) / 10,
+        saturatedFat: Math.round((Number(item.saturatedFat) || 0) * 10) / 10,
+        ...(micronutrients ? { micronutrients } : {}),
+        icon: getFoodIcon(item.name)
+      };
+      return {
+        ...baseItem,
+        per100g: extractItemBasePer100g(baseItem)
+      };
+    });
   }
 
   // Recalculate totals from items for internal consistency
@@ -294,7 +329,7 @@ export async function analyzeFoodImage(base64Data, mimeType = 'image/jpeg', user
 
   const prompt = `You are an elite AI clinical nutritionist and food computer vision specialist.
 Carefully examine the foods and beverages visible on this plate or in this photo.
-Identify every distinct item, estimate realistic portion sizes, approximate weight in grams, and calculate USDA-calibrated nutritional values (calories, protein, carbs, fat, fiber, sugar).
+Identify every distinct item, estimate realistic portion sizes, approximate weight in grams, and calculate USDA-calibrated nutritional values (calories, protein, carbs, fat, fiber, sugar, saturatedFat, and known micronutrients for the item portion — omit or null unknown micronutrient keys, never invent numbers).
 
 You MUST respond strictly with a valid JSON object matching this schema without any extra markdown:
 {
@@ -309,7 +344,15 @@ You MUST respond strictly with a valid JSON object matching this schema without 
       "carbs": number,
       "fat": number,
       "fiber": number,
-      "sugar": number
+      "sugar": number,
+      "saturatedFat": number,
+      "micronutrients": {
+        "vitA": number, "vitB1": number, "vitB2": number, "vitB3": number, "vitB5": number,
+        "vitB6": number, "vitB7": number, "vitB9": number, "vitB12": number, "vitC": number,
+        "vitD": number, "vitE": number, "vitK": number, "calcium": number, "iron": number,
+        "magnesium": number, "zinc": number, "potassium": number, "sodium": number,
+        "phosphorus": number, "selenium": number, "copper": number, "manganese": number, "iodine": number
+      }
     }
   ],
   "total_calories": number,
@@ -410,9 +453,16 @@ export function parseMealOffline(text) {
       const baseGrams = dbMatch.servingSize || 100;
       const actualGrams = Math.round(baseGrams * multiplier);
       const mult = actualGrams / 100;
+      const scaledMicros = {};
+      ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+        if (p100[k] !== undefined && p100[k] !== null && Number.isFinite(Number(p100[k]))) {
+          scaledMicros[k] = roundMicroValue(k, Number(p100[k]) * mult);
+        }
+      });
 
-      foundItems.push({
+      const baseItem = {
         id: 'off_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+        foodId: dbMatch.id,
         name: dbMatch.name,
         portion: `${actualGrams}g (${dbMatch.servingDesc || 'standard serving'})`,
         grams: actualGrams,
@@ -422,7 +472,14 @@ export function parseMealOffline(text) {
         fat: Math.round((p100.fat || 0) * mult * 10) / 10,
         fiber: Math.round((p100.fiber || 0) * mult * 10) / 10,
         sugar: Math.round((p100.sugar || 0) * mult * 10) / 10,
+        saturatedFat: Math.round((p100.saturatedFat || 0) * mult * 10) / 10,
+        ...(Object.keys(scaledMicros).length > 0 ? { micronutrients: scaledMicros } : {}),
         icon: dbMatch.icon || getFoodIcon(dbMatch.name)
+      };
+
+      foundItems.push({
+        ...baseItem,
+        per100g: extractItemBasePer100g(baseItem)
       });
     }
   }

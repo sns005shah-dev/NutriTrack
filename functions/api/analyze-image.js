@@ -44,7 +44,7 @@ export async function onRequestPost(context) {
     const prompt = `You are an elite clinical nutritionist and food computer vision specialist.
 Examine this food plate photo carefully.
 Identify every distinct food, side, curry, bread, beverage, or snack visible.
-For each item, estimate portion size, realistic weight in grams, calories, and macros (protein, carbs, fat, fiber, sugar).
+For each item, estimate portion size, realistic weight in grams, calories, macros (protein, carbs, fat, fiber, sugar, saturatedFat), and known USDA micronutrients for that portion (omit or null unknown keys — never invent missing numbers).
 Ensure values are consistent with USDA and standard regional/Indian nutrition databases.
 
 You MUST respond strictly with a valid JSON object matching this schema without any markdown commentary:
@@ -60,7 +60,15 @@ You MUST respond strictly with a valid JSON object matching this schema without 
       "carbs": number,
       "fat": number,
       "fiber": number,
-      "sugar": number
+      "sugar": number,
+      "saturatedFat": number,
+      "micronutrients": {
+        "vitA": number, "vitB1": number, "vitB2": number, "vitB3": number, "vitB5": number,
+        "vitB6": number, "vitB7": number, "vitB9": number, "vitB12": number, "vitC": number,
+        "vitD": number, "vitE": number, "vitK": number, "calcium": number, "iron": number,
+        "magnesium": number, "zinc": number, "potassium": number, "sodium": number,
+        "phosphorus": number, "selenium": number, "copper": number, "manganese": number, "iodine": number
+      }
     }
   ],
   "total_calories": number,

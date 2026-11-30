@@ -1,19 +1,24 @@
 // Screen 2: Cal AI Minimalist Food Diary
 // Pure white background, horizontal date selector strip, minimal Breakfast/Lunch/Dinner/Snacks cards.
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
+  TextInput,
   ScrollView,
   TouchableOpacity,
   StyleSheet
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 
-import { computeDailyTotals, computeMealTotals } from '../services/nutritionCalculator';
+import {
+  computeDailyTotals,
+  computeMealTotals,
+  scaleFoodItemToGrams
+} from '../services/nutritionCalculator';
 import { getLocalDateString, formatDateHuman, getDayNameAndNum } from '../services/dateService';
-import { PlusIcon, TrashIcon } from '../components/Icons';
+import { PlusIcon, TrashIcon, EditIcon, CheckIcon } from '../components/Icons';
 
 export default function DiaryScreen({
   appState,
@@ -22,8 +27,11 @@ export default function DiaryScreen({
   onOpenScanForMeal,
   onOpenQuickLogForMeal,
   onOpenFoodDbForMeal,
+  onEditMealItem,
   onDeleteMealItem
 }) {
+  const [editingKey, setEditingKey] = useState(null);
+  const [editGramsText, setEditGramsText] = useState('');
   const todayStr = getLocalDateString(0);
 
   // Generate 7-day pill strip centered around today strictly using local calendar dates
@@ -162,42 +170,100 @@ export default function DiaryScreen({
             {/* Food Entries List */}
             {items.length > 0 ? (
               <View style={styles.foodItemsList}>
-                {items.map((item, idx) => (
-                  <View
-                    key={item.id || idx}
-                    style={[
-                      styles.foodItemRow,
-                      idx > 0 && { borderTopWidth: 1, borderTopColor: '#EAEAEA' }
-                    ]}
-                  >
-                    <Text style={styles.foodThumb}>{item.icon || '🍽️'}</Text>
-                    <View style={styles.foodMainInfo}>
-                      <Text style={styles.foodName} numberOfLines={1}>
-                        {item.name}
-                      </Text>
-                      <Text style={styles.foodPortion}>
-                        {item.portion || `${item.grams}g`}
-                      </Text>
-                    </View>
+                {items.map((item, idx) => {
+                  const rowKey = `${meal.key}_${idx}`;
+                  const isEditing = editingKey === rowKey;
+                  const parsedGrams = parseFloat(editGramsText);
+                  const previewItem =
+                    isEditing && Number.isFinite(parsedGrams) && parsedGrams > 0
+                      ? scaleFoodItemToGrams(item, parsedGrams)
+                      : item;
 
-                    <View style={styles.foodCaloriesCol}>
-                      <Text style={styles.foodCalories}>
-                        {item.calories} <Text style={styles.foodUnit}>kcal</Text>
-                      </Text>
-                      <Text style={styles.foodMacros}>
-                        {Math.round(item.protein || 0)}p • {Math.round(item.carbs || 0)}c • {Math.round(item.fat || 0)}f
-                      </Text>
-                    </View>
-
-                    <TouchableOpacity
-                      onPress={() => handleDelete(meal.key, idx)}
-                      style={styles.deleteButton}
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  return (
+                    <View
+                      key={item.id || idx}
+                      style={[
+                        styles.foodItemRow,
+                        idx > 0 && { borderTopWidth: 1, borderTopColor: '#EAEAEA' }
+                      ]}
                     >
-                      <TrashIcon size={16} color="#858585" />
-                    </TouchableOpacity>
-                  </View>
-                ))}
+                      <Text style={styles.foodThumb}>{item.icon || '🍽️'}</Text>
+                      <View style={styles.foodMainInfo}>
+                        <Text style={styles.foodName} numberOfLines={1}>
+                          {item.name}
+                        </Text>
+                        {isEditing ? (
+                          <View style={styles.inlineEditRow}>
+                            <TextInput
+                              style={styles.inlineGramsInput}
+                              keyboardType="numeric"
+                              value={editGramsText}
+                              onChangeText={(v) => setEditGramsText(v.replace(/[^0-9.]/g, ''))}
+                              autoFocus
+                            />
+                            <Text style={styles.inlineGramsUnit}>g</Text>
+                            <TouchableOpacity
+                              style={styles.inlineSaveBtn}
+                              onPress={() => {
+                                const g = parseFloat(editGramsText);
+                                if (Number.isFinite(g) && g > 0 && onEditMealItem) {
+                                  onEditMealItem(meal.key, idx, g, selectedDate);
+                                }
+                                setEditingKey(null);
+                              }}
+                              accessibilityLabel="Save food weight"
+                            >
+                              <CheckIcon size={12} color="#FFFFFF" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.inlineCancelBtn}
+                              onPress={() => setEditingKey(null)}
+                            >
+                              <Text style={styles.inlineCancelText}>Cancel</Text>
+                            </TouchableOpacity>
+                          </View>
+                        ) : (
+                          <Text style={styles.foodPortion}>
+                            {item.portion || `${item.grams}g`}
+                          </Text>
+                        )}
+                      </View>
+
+                      <View style={styles.foodCaloriesCol}>
+                        <Text style={styles.foodCalories}>
+                          {previewItem.calories} <Text style={styles.foodUnit}>kcal</Text>
+                        </Text>
+                        <Text style={styles.foodMacros}>
+                          {previewItem.protein || 0}p • {previewItem.carbs || 0}c • {previewItem.fat || 0}f
+                        </Text>
+                      </View>
+
+                      {!isEditing && (
+                        <>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setEditingKey(rowKey);
+                              setEditGramsText(String(item.grams || 100));
+                            }}
+                            style={styles.deleteButton}
+                            hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                            accessibilityLabel="Edit food weight"
+                          >
+                            <EditIcon size={15} color="#111111" />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => handleDelete(meal.key, idx)}
+                            style={styles.deleteButton}
+                            hitSlop={{ top: 10, bottom: 10, left: 6, right: 10 }}
+                            accessibilityLabel="Delete food item"
+                          >
+                            <TrashIcon size={16} color="#858585" />
+                          </TouchableOpacity>
+                        </>
+                      )}
+                    </View>
+                  );
+                })}
               </View>
             ) : (
               <View style={styles.emptyMealBox}>
@@ -232,7 +298,7 @@ export default function DiaryScreen({
         );
       })}
 
-      <View style={{ height: 88 }} />
+      <View style={{ height: 28 }} />
     </ScrollView>
   );
 }
@@ -423,7 +489,50 @@ const styles = StyleSheet.create({
     marginTop: 1
   },
   deleteButton: {
-    padding: 4
+    padding: 4,
+    marginLeft: 2
+  },
+  inlineEditRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+    gap: 5
+  },
+  inlineGramsInput: {
+    width: 50,
+    height: 26,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#111111',
+    borderRadius: 6,
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#111111',
+    padding: 0
+  },
+  inlineGramsUnit: {
+    fontSize: 11,
+    color: '#858585',
+    fontWeight: '600'
+  },
+  inlineSaveBtn: {
+    backgroundColor: '#111111',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    height: 26,
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  inlineCancelBtn: {
+    paddingHorizontal: 4,
+    height: 26,
+    justifyContent: 'center'
+  },
+  inlineCancelText: {
+    fontSize: 11,
+    color: '#858585',
+    fontWeight: '600'
   },
   emptyMealBox: {
     paddingVertical: 10,

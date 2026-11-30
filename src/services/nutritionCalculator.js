@@ -267,8 +267,150 @@ export function computeMovingAverage(dataPoints, windowSize = 3) {
   });
 }
 
+// --- SINGLE AUTHORITATIVE NUTRITION SCALING & TOTALS ---
+export const ALL_MICRONUTRIENT_KEYS = [
+  'vitA', 'vitC', 'vitD', 'vitE', 'vitK',
+  'vitB1', 'vitB2', 'vitB3', 'vitB5', 'vitB6', 'vitB7', 'vitB9', 'vitB12',
+  'calcium', 'iron', 'magnesium', 'zinc', 'potassium', 'sodium',
+  'phosphorus', 'selenium', 'copper', 'manganese', 'iodine'
+];
+
+const MICRO_DECIMALS = {
+  vitA: 0,
+  vitC: 1,
+  vitD: 1,
+  vitE: 1,
+  vitK: 1,
+  vitB1: 2,
+  vitB2: 2,
+  vitB3: 1,
+  vitB5: 2,
+  vitB6: 2,
+  vitB7: 1,
+  vitB9: 0,
+  vitB12: 2,
+  calcium: 0,
+  iron: 1,
+  magnesium: 0,
+  zinc: 1,
+  potassium: 0,
+  sodium: 0,
+  phosphorus: 0,
+  selenium: 1,
+  copper: 2,
+  manganese: 2,
+  iodine: 0
+};
+
+export function roundNutrient(val, decimals = 1) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  const factor = Math.pow(10, decimals);
+  return Math.round((num + Number.EPSILON) * factor) / factor;
+}
+
+export function roundMicroValue(key, val) {
+  const decimals = MICRO_DECIMALS[key] !== undefined ? MICRO_DECIMALS[key] : 1;
+  return roundNutrient(val, decimals);
+}
+
+function isFiniteNutrient(v) {
+  return v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
+}
+
+/**
+ * Extracts and freezes an immutable per-100g baseline nutrition profile for any food item
+ * (scanned, quick-logged, USDA database, or manually entered) so repeated gram edits never drift.
+ */
+export function extractItemBasePer100g(item = {}) {
+  const existing = item.per100g;
+  if (existing && isFiniteNutrient(existing.calories)) {
+    const micros = {};
+    ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+      if (existing.micronutrients && isFiniteNutrient(existing.micronutrients[k])) {
+        micros[k] = Number(existing.micronutrients[k]);
+      } else if (isFiniteNutrient(existing[k])) {
+        micros[k] = Number(existing[k]);
+      }
+    });
+    return {
+      calories: Number(existing.calories) || 0,
+      protein: Number(existing.protein) || 0,
+      carbs: Number(existing.carbs) || 0,
+      fat: Number(existing.fat) || 0,
+      fiber: Number(existing.fiber) || 0,
+      sugar: Number(existing.sugar) || 0,
+      saturatedFat: Number(existing.saturatedFat) || 0,
+      micronutrients: micros
+    };
+  }
+
+  const baseGrams = Number(item.grams) > 0 ? Number(item.grams) : 100;
+  const factor = 100 / baseGrams;
+  const dbFood = item.foodId ? DEFAULT_FOOD_DATABASE.find((f) => f.id === item.foodId) : null;
+
+  const micros = {};
+  ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+    if (item.micronutrients && isFiniteNutrient(item.micronutrients[k])) {
+      micros[k] = Number(item.micronutrients[k]) * factor;
+    } else if (dbFood && dbFood.per100g && isFiniteNutrient(dbFood.per100g[k])) {
+      micros[k] = Number(dbFood.per100g[k]);
+    }
+  });
+
+  return {
+    calories: (Number(item.calories) || 0) * factor,
+    protein: (Number(item.protein) || 0) * factor,
+    carbs: (Number(item.carbs) || 0) * factor,
+    fat: (Number(item.fat) || 0) * factor,
+    fiber: (Number(item.fiber) || 0) * factor,
+    sugar: (Number(item.sugar) || 0) * factor,
+    saturatedFat: (Number(item.saturatedFat) || 0) * factor,
+    micronutrients: micros
+  };
+}
+
+/**
+ * Single authoritative method to recalculate EVERY nutrient of a food item when its weight in grams changes.
+ * Always computes from immutable per100g base so increasing/decreasing weight repeatedly accumulates zero error.
+ */
+export function scaleFoodItemToGrams(item, newGrams) {
+  const basePer100g = extractItemBasePer100g(item);
+  const safeGrams = Math.max(0, Number(newGrams) || 0);
+  const mult = safeGrams / 100;
+
+  const scaledMicros = {};
+  if (basePer100g.micronutrients) {
+    Object.keys(basePer100g.micronutrients).forEach((k) => {
+      if (isFiniteNutrient(basePer100g.micronutrients[k])) {
+        scaledMicros[k] = roundMicroValue(k, basePer100g.micronutrients[k] * mult);
+      }
+    });
+  }
+
+  return {
+    ...item,
+    grams: safeGrams,
+    portion: `${safeGrams}g`,
+    per100g: basePer100g,
+    calories: Math.round(basePer100g.calories * mult),
+    protein: roundNutrient(basePer100g.protein * mult, 1),
+    carbs: roundNutrient(basePer100g.carbs * mult, 1),
+    fat: roundNutrient(basePer100g.fat * mult, 1),
+    fiber: roundNutrient(basePer100g.fiber * mult, 1),
+    sugar: roundNutrient(basePer100g.sugar * mult, 1),
+    saturatedFat: roundNutrient(basePer100g.saturatedFat * mult, 1),
+    micronutrients: Object.keys(scaledMicros).length > 0 ? scaledMicros : item.micronutrients
+  };
+}
+
 // --- NUTRITION TOTALS ---
 export function computeDailyTotals(dayLog) {
+  const microAvailable = {};
+  ALL_MICRONUTRIENT_KEYS.forEach((k) => {
+    microAvailable[k] = false;
+  });
+
   const totals = {
     calories: 0,
     protein: 0,
@@ -278,7 +420,8 @@ export function computeDailyTotals(dayLog) {
     sugar: 0,
     saturatedFat: 0,
     waterMl: (dayLog && dayLog.waterMl) || 0,
-    // Micronutrient accumulators
+    microAvailable,
+    // Micronutrient accumulators (all 24 vitamins & minerals)
     vitA: 0, vitC: 0, vitD: 0, vitE: 0, vitK: 0,
     vitB1: 0, vitB2: 0, vitB3: 0, vitB5: 0, vitB6: 0, vitB7: 0, vitB9: 0, vitB12: 0,
     calcium: 0, iron: 0, magnesium: 0, zinc: 0, potassium: 0, sodium: 0,
@@ -291,65 +434,60 @@ export function computeDailyTotals(dayLog) {
   mealCategories.forEach(cat => {
     const list = dayLog.meals[cat] || [];
     list.forEach(item => {
+      if (!item) return;
       totals.calories += Number(item.calories) || 0;
       totals.protein += Number(item.protein) || 0;
       totals.carbs += Number(item.carbs) || 0;
       totals.fat += Number(item.fat) || 0;
       totals.saturatedFat += Number(item.saturatedFat) || 0;
 
-      const hasDirectFiber = item.fiber !== undefined && item.fiber !== null;
-      const hasDirectSugar = item.sugar !== undefined && item.sugar !== null;
-      if (hasDirectFiber) totals.fiber += Number(item.fiber) || 0;
-      if (hasDirectSugar) totals.sugar += Number(item.sugar) || 0;
+      const dbFood = item.foodId ? DEFAULT_FOOD_DATABASE.find(f => f.id === item.foodId) : null;
+      const mult = (Number(item.grams) || 100) / 100;
 
-      // Lookup food micros from database if item has foodId
-      if (item.foodId) {
-        const dbFood = DEFAULT_FOOD_DATABASE.find(f => f.id === item.foodId);
-        if (dbFood && dbFood.per100g) {
-          const mult = (Number(item.grams) || 100) / 100;
-          const p = dbFood.per100g;
-          if (!hasDirectFiber) totals.fiber += (p.fiber || 0) * mult;
-          if (!hasDirectSugar) totals.sugar += (p.sugar || 0) * mult;
-          totals.vitA += (p.vitA || 0) * mult;
-          totals.vitC += (p.vitC || 0) * mult;
-          totals.vitD += (p.vitD || 0) * mult;
-          totals.vitE += (p.vitE || 0) * mult;
-          totals.vitK += (p.vitK || 0) * mult;
-          totals.vitB1 += (p.vitB1 || 0) * mult;
-          totals.vitB2 += (p.vitB2 || 0) * mult;
-          totals.vitB3 += (p.vitB3 || 0) * mult;
-          totals.vitB6 += (p.vitB6 || 0) * mult;
-          totals.vitB9 += (p.vitB9 || 0) * mult;
-          totals.vitB12 += (p.vitB12 || 0) * mult;
-          totals.calcium += (p.calcium || 0) * mult;
-          totals.iron += (p.iron || 0) * mult;
-          totals.magnesium += (p.magnesium || 0) * mult;
-          totals.zinc += (p.zinc || 0) * mult;
-          totals.potassium += (p.potassium || 0) * mult;
-          totals.sodium += (p.sodium || 0) * mult;
-          totals.phosphorus += (p.phosphorus || 0) * mult;
-        }
+      const hasDirectFiber = isFiniteNutrient(item.fiber);
+      const hasDirectSugar = isFiniteNutrient(item.sugar);
+      if (hasDirectFiber) {
+        totals.fiber += Number(item.fiber) || 0;
+      } else if (dbFood && dbFood.per100g && isFiniteNutrient(dbFood.per100g.fiber)) {
+        totals.fiber += Number(dbFood.per100g.fiber) * mult;
       }
+
+      if (hasDirectSugar) {
+        totals.sugar += Number(item.sugar) || 0;
+      } else if (dbFood && dbFood.per100g && isFiniteNutrient(dbFood.per100g.sugar)) {
+        totals.sugar += Number(dbFood.per100g.sugar) * mult;
+      }
+
+      // Aggregate each of the 24 micronutrients from ONE authoritative source per item (never double-counted)
+      ALL_MICRONUTRIENT_KEYS.forEach((key) => {
+        if (item.micronutrients && isFiniteNutrient(item.micronutrients[key])) {
+          totals[key] += Number(item.micronutrients[key]);
+          microAvailable[key] = true;
+        } else if (item.per100g && item.per100g.micronutrients && isFiniteNutrient(item.per100g.micronutrients[key])) {
+          totals[key] += Number(item.per100g.micronutrients[key]) * mult;
+          microAvailable[key] = true;
+        } else if (item.per100g && isFiniteNutrient(item.per100g[key])) {
+          totals[key] += Number(item.per100g[key]) * mult;
+          microAvailable[key] = true;
+        } else if (dbFood && dbFood.per100g && isFiniteNutrient(dbFood.per100g[key])) {
+          totals[key] += Number(dbFood.per100g[key]) * mult;
+          microAvailable[key] = true;
+        }
+      });
     });
   });
 
   totals.calories = Math.round(totals.calories);
-  totals.protein = Math.round(totals.protein * 10) / 10;
-  totals.carbs = Math.round(totals.carbs * 10) / 10;
-  totals.fat = Math.round(totals.fat * 10) / 10;
-  totals.fiber = Math.round(totals.fiber * 10) / 10;
-  totals.sugar = Math.round(totals.sugar * 10) / 10;
-  totals.saturatedFat = Math.round(totals.saturatedFat * 10) / 10;
+  totals.protein = roundNutrient(totals.protein, 1);
+  totals.carbs = roundNutrient(totals.carbs, 1);
+  totals.fat = roundNutrient(totals.fat, 1);
+  totals.fiber = roundNutrient(totals.fiber, 1);
+  totals.sugar = roundNutrient(totals.sugar, 1);
+  totals.saturatedFat = roundNutrient(totals.saturatedFat, 1);
 
-  // Round micros
-  totals.vitA = Math.round(totals.vitA);
-  totals.vitC = Math.round(totals.vitC * 10) / 10;
-  totals.vitD = Math.round(totals.vitD * 10) / 10;
-  totals.calcium = Math.round(totals.calcium);
-  totals.iron = Math.round(totals.iron * 10) / 10;
-  totals.potassium = Math.round(totals.potassium);
-  totals.sodium = Math.round(totals.sodium);
-  totals.magnesium = Math.round(totals.magnesium);
+  ALL_MICRONUTRIENT_KEYS.forEach((key) => {
+    totals[key] = roundMicroValue(key, totals[key]);
+  });
 
   return totals;
 }
@@ -357,6 +495,7 @@ export function computeDailyTotals(dayLog) {
 export function computeMealTotals(mealItems = []) {
   const totals = { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, sugar: 0, saturatedFat: 0 };
   mealItems.forEach(item => {
+    if (!item) return;
     totals.calories += Number(item.calories) || 0;
     totals.protein += Number(item.protein) || 0;
     totals.carbs += Number(item.carbs) || 0;
@@ -366,10 +505,12 @@ export function computeMealTotals(mealItems = []) {
     totals.saturatedFat += Number(item.saturatedFat) || 0;
   });
   totals.calories = Math.round(totals.calories);
-  totals.protein = Math.round(totals.protein * 10) / 10;
-  totals.carbs = Math.round(totals.carbs * 10) / 10;
-  totals.fat = Math.round(totals.fat * 10) / 10;
-  totals.fiber = Math.round(totals.fiber * 10) / 10;
+  totals.protein = roundNutrient(totals.protein, 1);
+  totals.carbs = roundNutrient(totals.carbs, 1);
+  totals.fat = roundNutrient(totals.fat, 1);
+  totals.fiber = roundNutrient(totals.fiber, 1);
+  totals.sugar = roundNutrient(totals.sugar, 1);
+  totals.saturatedFat = roundNutrient(totals.saturatedFat, 1);
   return totals;
 }
 
@@ -404,6 +545,11 @@ export const RDA_STANDARDS = {
 };
 
 export default {
+  ALL_MICRONUTRIENT_KEYS,
+  roundNutrient,
+  roundMicroValue,
+  extractItemBasePer100g,
+  scaleFoodItemToGrams,
   calculateBMI,
   calculateBMR,
   calculateTDEE,

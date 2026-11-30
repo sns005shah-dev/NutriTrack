@@ -16,6 +16,7 @@ import * as Haptics from 'expo-haptics';
 
 import { DEFAULT_FOOD_DATABASE } from '../data/foods';
 import { formatDateHuman } from '../services/dateService';
+import { scaleFoodItemToGrams } from '../services/nutritionCalculator';
 import { SearchIcon, CrossIcon } from './Icons';
 
 const CATEGORIES = [
@@ -94,23 +95,18 @@ export default function FoodDatabaseModal({
       grams: selectedFood.servingSize || 100
     };
 
-    const multiplier = (serving.grams || 100) / 100;
-    const p100 = selectedFood.per100g || {};
-
     const itemToAdd = {
-      id: 'db_' + Date.now(),
-      foodId: selectedFood.id,
-      name: selectedFood.name,
-      portion: serving.label,
-      grams: serving.grams,
-      calories: Math.round((p100.calories || 0) * multiplier),
-      protein: Math.round((p100.protein || 0) * multiplier * 10) / 10,
-      carbs: Math.round((p100.carbs || 0) * multiplier * 10) / 10,
-      fat: Math.round((p100.fat || 0) * multiplier * 10) / 10,
-      fiber: Math.round((p100.fiber || 0) * multiplier * 10) / 10,
-      sugar: Math.round((p100.sugar || 0) * multiplier * 10) / 10,
-      saturatedFat: Math.round((p100.saturatedFat || 0) * multiplier * 10) / 10,
-      icon: selectedFood.icon || '🍽️'
+      ...scaleFoodItemToGrams(
+        {
+          id: 'db_' + Date.now(),
+          foodId: selectedFood.id,
+          name: selectedFood.name,
+          per100g: selectedFood.per100g || {},
+          icon: selectedFood.icon || '🍽️'
+        },
+        serving.grams || 100
+      ),
+      portion: serving.label
     };
 
     if (onAddFoodItem) {
