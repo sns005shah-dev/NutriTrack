@@ -1349,7 +1349,7 @@ export default function InsightsScreen({
         onClose={() => setMacroModalKey(null)}
       />
 
-      <View style={{ height: 28 }} />
+      <View style={{ height: 24 }} />
     </ScrollView>
   );
 }
@@ -1964,18 +1964,18 @@ const styles = StyleSheet.create({
   },
   contentWrap: {
     paddingHorizontal: 20,
-    paddingTop: 10,
+    paddingTop: 6,
     paddingBottom: 0
   },
   topHeader: {
-    marginBottom: 10
+    marginBottom: 8
   },
   topLabel: {
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 1.2,
     color: '#858585',
-    marginBottom: 4
+    marginBottom: 2
   },
   screenTitle: {
     fontSize: 28,
@@ -1990,11 +1990,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F5F5F5',
     borderRadius: 14,
     padding: 3,
-    marginBottom: 12
+    marginBottom: 10
   },
   segmentBtn: {
     flex: 1,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center'
@@ -2017,14 +2017,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EAEAEA',
     borderRadius: 18,
-    padding: 18,
-    marginBottom: 16
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    marginBottom: 12
   },
   cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14
+    marginBottom: 10
   },
   cardLabel: {
     fontSize: 11,
@@ -2450,11 +2451,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F5F5F5',
     borderRadius: 12,
     padding: 3,
-    marginBottom: 12
+    marginBottom: 10
   },
   rangeButton: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 7,
     alignItems: 'center',
     borderRadius: 10
   },
@@ -2474,7 +2475,7 @@ const styles = StyleSheet.create({
   heroRow: {
     flexDirection: 'row',
     gap: 12,
-    marginBottom: 16
+    marginBottom: 12
   },
   summaryCard: {
     flex: 1,
@@ -2482,7 +2483,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EAEAEA',
     borderRadius: 16,
-    padding: 16
+    paddingHorizontal: 16,
+    paddingVertical: 13
   },
   summaryLabel: {
     fontSize: 10,

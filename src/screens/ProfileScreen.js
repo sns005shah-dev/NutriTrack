@@ -1129,7 +1129,7 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     paddingHorizontal: 20,
-    paddingTop: 12
+    paddingTop: 6
   },
   topHeader: {
     marginBottom: 16

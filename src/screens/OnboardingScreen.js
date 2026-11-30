@@ -12,7 +12,8 @@ import {
   SafeAreaView,
   StatusBar,
   StyleSheet,
-  Alert
+  Alert,
+  Platform
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 
@@ -175,8 +176,10 @@ export default function OnboardingScreen({ onComplete, initialProfile = {} }) {
     }
   };
 
+  const RootSafeContainer = Platform.OS === 'web' ? View : SafeAreaView;
+
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <RootSafeContainer style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
 
       {/* Header & Progress Bar */}
@@ -640,14 +643,16 @@ export default function OnboardingScreen({ onComplete, initialProfile = {} }) {
 
         <View style={{ height: 40 }} />
       </ScrollView>
-    </SafeAreaView>
+    </RootSafeContainer>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#FFFFFF'
+    minHeight: 0,
+    backgroundColor: '#FFFFFF',
+    paddingBottom: Platform.OS === 'web' ? 'env(safe-area-inset-bottom, 0px)' : 0
   },
   header: {
     paddingHorizontal: 20,

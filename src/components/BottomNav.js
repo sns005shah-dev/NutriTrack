@@ -134,8 +134,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
-    paddingTop: 6,
-    paddingBottom: Platform.OS === 'web' ? 'max(14px, env(safe-area-inset-bottom, 14px))' : 20,
+    paddingTop: 5,
+    paddingBottom: Platform.OS === 'web' ? 'max(10px, env(safe-area-inset-bottom, 10px))' : 20,
     paddingHorizontal: 8,
     overflow: 'visible',
     zIndex: 100

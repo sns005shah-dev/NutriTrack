@@ -538,9 +538,12 @@ export default function App() {
   }
 
   const profile = appState.userProfile;
+  // On Web, #root handles top safe-area inset and BottomNav handles bottom home-indicator inset;
+  // react-native-web's SafeAreaView otherwise injects duplicate env(safe-area-inset-*) padding.
+  const RootContainer = Platform.OS === 'web' ? View : SafeAreaView;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <RootContainer style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
       <OfflineBanner />
 
@@ -652,7 +655,7 @@ export default function App() {
         targetDate={targetLoggingDate}
         customFoods={appState.customFoods || []}
       />
-    </SafeAreaView>
+    </RootContainer>
   );
 }
 
